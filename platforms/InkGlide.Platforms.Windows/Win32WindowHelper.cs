@@ -1,0 +1,285 @@
+using System.Runtime.InteropServices;
+using ClassIsland.Suite.Protocol.Models;
+using Microsoft.Win32;
+
+namespace InkGlide.Platforms.Windows;
+
+/// <summary>
+/// Windows 原生窗口层级、显示器物理刷新率、开机自启与桌面快捷方式辅助封装。
+/// </summary>
+public static class Win32WindowHelper
+{
+    public const int SwHide = 0;
+    public const int SwShowNoActivate = 4;
+
+    public const uint SwpNoSize = 0x0001;
+    public const uint SwpNoMove = 0x0002;
+    public const uint SwpNoActivate = 0x0010;
+    public const uint SwpShowWindow = 0x0040;
+    public const uint SwpAsyncWindowPos = 0x4000;
+
+    public static readonly nint HwndTopMost = new(-1);
+    public static readonly nint HwndNoTopMost = new(-2);
+    public static readonly nint HwndTop = nint.Zero;
+
+    private const uint MonitorDefaultToNearest = 2;
+    private const int EnumCurrentSettings = -1;
+    private const string RunRegistryKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private const string AutoStartValueName = "InkGlide";
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Win32Rect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DevModeW
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string dmDeviceName;
+        public ushort dmSpecVersion;
+        public ushort dmDriverVersion;
+        public ushort dmSize;
+        public ushort dmDriverExtra;
+        public uint dmFields;
+        public int dmPositionX;
+        public int dmPositionY;
+        public uint dmDisplayOrientation;
+        public uint dmDisplayFixedOutput;
+        public short dmColor;
+        public short dmDuplex;
+        public short dmYResolution;
+        public short dmTTOption;
+        public short dmCollate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string dmFormName;
+        public ushort dmLogPixels;
+        public uint dmBitsPerPel;
+        public uint dmPelsWidth;
+        public uint dmPelsHeight;
+        public uint dmDisplayFlags;
+        public uint dmDisplayFrequency;
+        public uint dmICMMethod;
+        public uint dmICMIntent;
+        public uint dmMediaType;
+        public uint dmDitherType;
+        public uint dmReserved1;
+        public uint dmReserved2;
+        public uint dmPanningWidth;
+        public uint dmPanningHeight;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Win32Point
+    {
+        public int X;
+        public int Y;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out Win32Point lpPoint);
+
+    public static (int X, int Y) GetCursorScreenPosPx() =>
+        GetCursorPos(out var pt) ? (pt.X, pt.Y) : (0, 0);
+
+    [DllImport("user32.dll")]
+    private static extern bool ReleaseCapture();
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern nint SendMessageW(nint hWnd, uint msg, nint wParam, nint lParam);
+
+    private const uint WmNcLButtonDown = 0x00A1;
+    private const int HtCaption = 2;
+
+    /// <summary>
+    /// 将拖拽移交 Windows 桌面合成器原生接管（同步阻塞至松开左键），
+    /// 避免高速拖动时指针脱离窗口句柄。
+    /// </summary>
+    public static void BeginNativeCaptionDrag(nint hwnd)
+    {
+        if (hwnd == nint.Zero) return;
+        _ = ReleaseCapture();
+        _ = SendMessageW(hwnd, WmNcLButtonDown, new nint(HtCaption), nint.Zero);
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool SetWindowPos(
+        nint hWnd,
+        nint hWndInsertAfter,
+        int x,
+        int y,
+        int cx,
+        int cy,
+        uint uFlags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern nint BeginDeferWindowPos(int nNumWindows);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern nint DeferWindowPos(
+        nint hWinPosInfo,
+        nint hWnd,
+        nint hWndInsertAfter,
+        int x,
+        int y,
+        int cx,
+        int cy,
+        uint uFlags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool EndDeferWindowPos(nint hWinPosInfo);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool GetWindowRect(nint hWnd, out Win32Rect lpRect);
+
+    [DllImport("user32.dll")]
+    public static extern nint MonitorFromWindow(nint hWnd, uint dwFlags);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsWindowVisible(nint hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool ShowWindow(nint hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int nIndex);
+
+    /// <summary>
+    /// 查询当前 DPI 下 Windows 任务栏系统托盘小图标的原生像素边长（SM_CXSMICON）。
+    /// </summary>
+    public static int GetSmallIconSizePx()
+    {
+        const int smCxSmIcon = 49;
+        var px = GetSystemMetrics(smCxSmIcon);
+        return px > 0 ? px : 24;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool EnumDisplaySettingsW(string? lpszDeviceName, int iModeNum, ref DevModeW lpDevMode);
+
+    public static SuiteRectPx GetWindowRectPx(nint hwnd)
+    {
+        if (hwnd == nint.Zero || !GetWindowRect(hwnd, out var rect))
+        {
+            return new SuiteRectPx(0, 0, 0, 0);
+        }
+
+        return new SuiteRectPx(rect.Left, rect.Top, rect.Right, rect.Bottom);
+    }
+
+    public static long GetMonitorHandle(nint hwnd)
+    {
+        if (hwnd == nint.Zero)
+        {
+            return 0;
+        }
+
+        return MonitorFromWindow(hwnd, MonitorDefaultToNearest).ToInt64();
+    }
+
+    /// <summary>
+    /// 查询主显示器的真实物理刷新率（Hz），用于性能页健康卡片展示。
+    /// </summary>
+    public static int GetPrimaryDisplayRefreshRateHz()
+    {
+        var dm = new DevModeW { dmSize = (ushort)Marshal.SizeOf<DevModeW>() };
+        if (EnumDisplaySettingsW(null, EnumCurrentSettings, ref dm) && dm.dmDisplayFrequency is >= 24 and <= 600)
+        {
+            return (int)dm.dmDisplayFrequency;
+        }
+
+        return 60;
+    }
+
+    /// <summary>
+    /// 设置或取消当前用户开机自启（HKCU\...\Run）。
+    /// </summary>
+    public static void SetSelfAutoStart(bool enabled, string executablePath)
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(RunRegistryKeyPath, writable: true)
+            ?? Registry.CurrentUser.CreateSubKey(RunRegistryKeyPath, writable: true);
+        if (key is null)
+        {
+            return;
+        }
+
+        if (enabled)
+        {
+            key.SetValue(AutoStartValueName, $"\"{executablePath}\"");
+        }
+        else if (key.GetValue(AutoStartValueName) is not null)
+        {
+            key.DeleteValue(AutoStartValueName, throwOnMissingValue: false);
+        }
+    }
+
+    /// <summary>
+    /// 创建或移除桌面 .lnk 快捷方式（使用系统自带 WScript.Shell COM，零第三方依赖）。
+    /// </summary>
+    public static void SetDesktopShortcut(
+        string shortcutName,
+        bool create,
+        string targetExePath,
+        string? arguments = null,
+        string? description = null,
+        string? iconPath = null)
+    {
+        var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+        var linkPath = Path.Combine(desktop, $"{shortcutName}.lnk");
+
+        if (!create)
+        {
+            if (File.Exists(linkPath))
+            {
+                File.Delete(linkPath);
+            }
+            return;
+        }
+
+        var shellType = Type.GetTypeFromProgID("WScript.Shell");
+        if (shellType is null)
+        {
+            return;
+        }
+
+        dynamic? shell = Activator.CreateInstance(shellType);
+        if (shell is null)
+        {
+            return;
+        }
+
+        try
+        {
+            dynamic shortcut = shell.CreateShortcut(linkPath);
+            shortcut.TargetPath = targetExePath;
+            shortcut.WorkingDirectory = Path.GetDirectoryName(targetExePath) ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(arguments))
+            {
+                shortcut.Arguments = arguments;
+            }
+            if (!string.IsNullOrWhiteSpace(description))
+            {
+                shortcut.Description = description;
+            }
+            if (!string.IsNullOrWhiteSpace(iconPath) && File.Exists(iconPath))
+            {
+                shortcut.IconLocation = iconPath;
+            }
+            shortcut.Save();
+        }
+        finally
+        {
+            Marshal.FinalReleaseComObject(shell);
+        }
+    }
+
+    public static bool DesktopShortcutExists(string shortcutName)
+    {
+        var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+        return File.Exists(Path.Combine(desktop, $"{shortcutName}.lnk"));
+    }
+}

@@ -1,0 +1,136 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="using:InkGlide.Desktop.Controls"
+        x:Class="InkGlide.Desktop.Views.FloatingToolbarWindow"
+        Title="InkGlide 悬浮栏"
+        WindowDecorations="None"
+        ShowInTaskbar="False"
+        CanResize="False"
+        Topmost="True"
+        TransparencyLevelHint="Transparent"
+        Background="Transparent"
+        SizeToContent="WidthAndHeight">
+    <Grid Margin="0,8,0,8">
+        <StackPanel x:Name="ToolbarContentStack" Spacing="8" HorizontalAlignment="Center" VerticalAlignment="Bottom">
+            <Border x:Name="QuickPickRailPanel"
+                    IsVisible="False"
+                    HorizontalAlignment="Center"
+                    CornerRadius="16"
+                    Padding="8,10"
+                    Background="{DynamicResource SolidBackgroundFillColorSecondaryBrush}"
+                    BorderBrush="{DynamicResource AccentFillColorDefaultBrush}"
+                    BorderThickness="1.5"
+                    BoxShadow="0 10 26 0 #52000000">
+                <StackPanel Spacing="6" HorizontalAlignment="Center">
+                    <Border Width="42" Height="42"
+                            CornerRadius="21"
+                            Background="{DynamicResource AccentFillColorDefaultBrush}"
+                            HorizontalAlignment="Center">
+                        <TextBlock x:Name="QuickPickBadgeText"
+                                   Text="1人"
+                                   Foreground="White"
+                                   FontSize="13.5"
+                                   FontWeight="Bold"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center" />
+                    </Border>
+                    <StackPanel x:Name="QuickPickCountItemsPanel" Spacing="3" />
+                    <TextBlock Text="上下滑动松手即抽" FontSize="9.5" Opacity="0.72" HorizontalAlignment="Center" />
+                </StackPanel>
+            </Border>
+
+            <Grid x:Name="RootHost" HorizontalAlignment="Center" PointerPressed="OnRootPointerPressed" PointerReleased="OnRootPointerReleased">
+                <StackPanel x:Name="ClassicBarPanel"
+                            Orientation="Horizontal"
+                            Spacing="0"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center">
+                <Border x:Name="ClassicDragGrip"
+                        Width="56"
+                        Height="56"
+                        CornerRadius="8"
+                        BorderThickness="2"
+                        Cursor="Hand"
+                        PointerPressed="OnDragGripPointerPressed"
+                        PointerMoved="OnDragGripPointerMoved"
+                        PointerReleased="OnDragGripPointerReleased">
+                    <Grid>
+                        <controls:BrandLogoIcon x:Name="ClassicGripLogo"
+                                                Width="38"
+                                                Height="38"
+                                                HorizontalAlignment="Center"
+                                                VerticalAlignment="Center" />
+                        <StackPanel Orientation="Horizontal"
+                                    Spacing="2"
+                                    HorizontalAlignment="Right"
+                                    VerticalAlignment="Bottom"
+                                    Margin="0,0,3,3"
+                                    IsHitTestVisible="False">
+                            <Ellipse x:Name="BusStatusDot" Width="5" Height="5" Fill="#FF10B981" />
+                            <Ellipse x:Name="PptStatusDot" Width="5" Height="5" Fill="#FFF59E0B" IsVisible="False" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <Border x:Name="ClassicExpandClipHost"
+                        Margin="3,0,0,0"
+                        ClipToBounds="True"
+                        VerticalAlignment="Center">
+                    <StackPanel x:Name="ClassicExpandableBody"
+                                Orientation="Horizontal"
+                                Spacing="3"
+                                VerticalAlignment="Center">
+                        <Border x:Name="ClassicBarTray"
+                                Height="56"
+                                CornerRadius="8"
+                                Padding="3,0"
+                                BorderThickness="2"
+                                ClipToBounds="True">
+                            <Grid x:Name="ClassicBarContentGrid" HorizontalAlignment="Left" VerticalAlignment="Stretch">
+                                <Canvas x:Name="ClassicSelectionLayer" IsHitTestVisible="False">
+                                    <Border x:Name="ClassicSelectionHighlight"
+                                            IsVisible="False"
+                                            CornerRadius="4"
+                                            Width="44"
+                                            Height="43"
+                                            Background="#303B82F6" />
+                                    <Border x:Name="ClassicSelectionIndicator"
+                                            IsVisible="False"
+                                            Height="3"
+                                            Width="16"
+                                            CornerRadius="1.5"
+                                            Background="#FF2563EB" />
+                                </Canvas>
+
+                                <StackPanel x:Name="ClassicButtonsHost"
+                                            Orientation="Horizontal"
+                                            Spacing="0"
+                                            VerticalAlignment="Center" />
+
+                                <ProgressBar x:Name="LongPressChargeBar"
+                                             Height="2.5"
+                                             VerticalAlignment="Top"
+                                             Minimum="0"
+                                             Maximum="100"
+                                             Value="0"
+                                             IsVisible="False" />
+                            </Grid>
+                        </Border>
+
+                        <StackPanel x:Name="ClassicSeparateCapsulesHost"
+                                    Orientation="Horizontal"
+                                    Spacing="3"
+                                    VerticalAlignment="Center" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+
+            <Canvas x:Name="RadialBallCanvas"
+                    IsVisible="False"
+                    Width="84"
+                    Height="84"
+                    Background="Transparent" />
+        </Grid>
+        </StackPanel>
+    </Grid>
+</Window>

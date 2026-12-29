@@ -1,0 +1,172 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="InkGlide.Desktop.Views.WhiteboardWindow"
+        Title="InkGlide 自由白板"
+        WindowDecorations="None"
+        Background="#FF162924"
+        Topmost="True"
+        ShowInTaskbar="False"
+        CanResize="False">
+    <Grid Name="RootGrid">
+        <ContentControl Name="SurfaceHost" />
+
+        <TextBlock Name="BoothNoCameraHint"
+                   IsVisible="False"
+                   IsHitTestVisible="False"
+                   Text="未检测到摄像头设备"
+                   FontSize="20"
+                   Foreground="#FFD4D4D8"
+                   HorizontalAlignment="Center"
+                   VerticalAlignment="Center" />
+
+        <Border Name="ShutterFlashOverlay"
+                IsVisible="False"
+                IsHitTestVisible="False"
+                Background="White"
+                Opacity="0" />
+
+        <Canvas Name="PerspectiveOverlayCanvas" IsVisible="False" />
+
+        <Border Name="PerspectiveActionBar"
+                IsVisible="False"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Bottom"
+                Margin="0,0,0,68"
+                Padding="14,8"
+                CornerRadius="18"
+                Background="#F2F8FAFC"
+                BorderBrush="#882563EB"
+                BorderThickness="1.2"
+                BoxShadow="0 8 22 0 #44000000">
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <TextBlock Name="PerspectiveHintText"
+                           Text="拖动四个顶点对准纸张边缘"
+                           FontSize="13"
+                           FontWeight="SemiBold"
+                           VerticalAlignment="Center"
+                           Margin="2,0,6,0" />
+                <Button Name="ConfirmPerspectiveBtn" Content="完成矫正" Classes="accent" CornerRadius="12" Padding="12,5" FontSize="12.5" Click="OnConfirmPerspectiveClick" />
+                <Button Name="ResetPerspectiveBtn" Content="复位四角" CornerRadius="12" Padding="11,5" FontSize="12.5" Click="OnResetPerspectiveClick" />
+                <Button Name="CancelPerspectiveBtn" Content="取消" CornerRadius="12" Padding="11,5" FontSize="12.5" Click="OnCancelPerspectiveClick" />
+            </StackPanel>
+        </Border>
+
+        <Grid Name="WatermarkLayer" IsHitTestVisible="False">
+            <StackPanel Name="ClockPanel"
+                        IsVisible="False"
+                        HorizontalAlignment="Left"
+                        VerticalAlignment="Top"
+                        Margin="25,15,0,0"
+                        Spacing="2">
+                <TextBlock Name="ClockTimeText"
+                           FontSize="30"
+                           FontWeight="Bold"
+                           Foreground="White"
+                           Opacity="0.60" />
+                <TextBlock Name="ClockDateText"
+                           Margin="2,0,0,0"
+                           FontSize="16"
+                           Foreground="White"
+                           Opacity="0.45" />
+            </StackPanel>
+
+            <TextBlock Name="QuoteText"
+                       IsVisible="False"
+                       HorizontalAlignment="Right"
+                       VerticalAlignment="Top"
+                       Margin="0,18,25,0"
+                       FontSize="24"
+                       FontWeight="Bold"
+                       Foreground="White"
+                       Opacity="0.50" />
+        </Grid>
+
+        <Canvas Name="SelectionOverlayCanvas" IsHitTestVisible="True">
+            <Border Name="SelectionActionBar"
+                    IsVisible="False"
+                    Padding="6,4"
+                    CornerRadius="10"
+                    BorderThickness="0"
+                    BoxShadow="0 6 20 0 #48000000, 0 1 4 0 #26000000">
+                <StackPanel Name="SelectionActionHost"
+                            Orientation="Horizontal"
+                            Spacing="2"
+                            VerticalAlignment="Center" />
+            </Border>
+
+            <Border Name="SelectionMoreCard"
+                    IsVisible="False"
+                    Padding="10,8"
+                    CornerRadius="10"
+                    BorderThickness="2"
+                    BoxShadow="0 8 24 0 #48000000">
+                <StackPanel Name="SelectionMoreHost" Spacing="8" />
+            </Border>
+        </Canvas>
+
+        <ThemeVariantScope Name="PopupThemeScope"
+                           HorizontalAlignment="Stretch"
+                           VerticalAlignment="Bottom">
+            <Border Name="ActivePopupCard"
+                    IsVisible="False"
+                    HorizontalAlignment="Left"
+                    VerticalAlignment="Bottom"
+                    Margin="0,0,0,58"
+                    Padding="0"
+                    MaxWidth="420"
+                    CornerRadius="8"
+                    BorderThickness="2.5"
+                    BoxShadow="0 8 24 0 #44000000, 0 2 6 0 #22000000">
+                <StackPanel Spacing="0">
+                    <Grid ColumnDefinitions="*,Auto" Margin="10,6,6,4">
+                        <TextBlock Name="PopupHeaderTitle"
+                                   FontSize="16.5"
+                                   FontWeight="Bold"
+                                   VerticalAlignment="Center" />
+                        <Button Name="PopupCloseBtn"
+                                Grid.Column="1"
+                                Width="26" Height="26"
+                                Padding="0"
+                                CornerRadius="5"
+                                Background="Transparent"
+                                BorderThickness="0"
+                                Click="OnClosePopupClick" />
+                    </Grid>
+                    <Border Name="PopupInnerFrame"
+                            Margin="7,0,7,7"
+                            Padding="6,6"
+                            CornerRadius="5"
+                            BorderThickness="1">
+                        <StackPanel Name="PopupBodyHost" Spacing="6" />
+                    </Border>
+                </StackPanel>
+            </Border>
+        </ThemeVariantScope>
+
+        <Grid Name="BottomDockGrid"
+              VerticalAlignment="Bottom"
+              HorizontalAlignment="Stretch"
+              Margin="4,0,4,4">
+            <StackPanel Name="LeftZoneHost"
+                        HorizontalAlignment="Left"
+                        VerticalAlignment="Bottom"
+                        Orientation="Horizontal"
+                        Spacing="4"
+                        RenderTransformOrigin="0,1" />
+
+            <StackPanel Name="CenterZoneHost"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Bottom"
+                        Orientation="Horizontal"
+                        Spacing="4"
+                        RenderTransformOrigin="0.5,1" />
+
+            <StackPanel Name="RightZoneHost"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Bottom"
+                        Orientation="Horizontal"
+                        Spacing="4"
+                        RenderTransformOrigin="1,1" />
+        </Grid>
+    </Grid>
+</Window>

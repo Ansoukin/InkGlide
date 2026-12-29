@@ -1,0 +1,29 @@
+<Project>
+  <PropertyGroup>
+    <Company>Ansoukin</Company>
+    <Product>InkGlide</Product>
+    <Authors>Ansoukin</Authors>
+    <Copyright>Copyright (C) Ansoukin &amp; Contributors (GNU GPLv3)</Copyright>
+    <VersionPrefix>1.0.0.0</VersionPrefix>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <FileVersion>1.0.0.0</FileVersion>
+    <InformationalVersion>1.0.0.0</InformationalVersion>
+
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <AvaloniaVersion>12.1.4</AvaloniaVersion>
+    <FluentAvaloniaVersion>3.0.0</FluentAvaloniaVersion>
+    <SkiaSharpVersion>3.119.4</SkiaSharpVersion>
+    <CommunityToolkitMvvmVersion>8.2.1</CommunityToolkitMvvmVersion>
+    <MicrosoftExtensionsVersion>10.0.10</MicrosoftExtensionsVersion>
+    <SentryVersion>6.4.0</SentryVersion>
+    <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
+
+    <!-- 双仓自动双轨引用：本地检测到同级 ClassFabric 仓库时直连源码，独立构建自动切换为公开 NuGet 包 -->
+    <ClassFabricLocalRoot Condition="'$(ClassFabricLocalRoot)' == ''">$(MSBuildThisFileDirectory)..\ClassFabric</ClassFabricLocalRoot>
+    <SuitePackageVersion Condition="'$(SuitePackageVersion)' == ''">1.0.0-preview.1</SuitePackageVersion>
+    <UseLocalClassFabricProjects Condition="'$(UseLocalClassFabricProjects)' == '' and Exists('$(ClassFabricLocalRoot)\ClassIsland.Suite.Protocol\ClassIsland.Suite.Protocol.csproj')">true</UseLocalClassFabricProjects>
+    <UseLocalClassFabricProjects Condition="'$(UseLocalClassFabricProjects)' == ''">false</UseLocalClassFabricProjects>
+  </PropertyGroup>
+</Project>

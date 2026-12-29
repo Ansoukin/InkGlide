@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "sourceLanguage": "zh-Hans",
+  "format": "resx",
+  "components": [
+    { "slug": "common", "path": "InkGlide.Core/Localization/Common.resx" },
+    { "slug": "oobe", "path": "InkGlide.Core/Localization/Oobe.resx" },
+    { "slug": "toolbar", "path": "InkGlide.Core/Localization/Toolbar.resx" },
+    { "slug": "whiteboard", "path": "InkGlide.Core/Localization/Whiteboard.resx" },
+    { "slug": "booth", "path": "InkGlide.Core/Localization/Booth.resx" },
+    { "slug": "ppt", "path": "InkGlide.Core/Localization/Ppt.resx" },
+    { "slug": "frandom", "path": "InkGlide.Core/Localization/FRandom.resx" },
+    { "slug": "settings", "path": "InkGlide.Core/Localization/Settings.resx" }
+  ]
+}

@@ -1,0 +1,117 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="InkGlide.Desktop.Controls.BoothToolbarLayoutEditor">
+    <Grid Name="EditorRootGrid">
+        <StackPanel Spacing="18">
+            <!-- 顶部区域切换（左侧区 / 中间区 / 右侧区）与恢复默认 -->
+            <Grid ColumnDefinitions="*,Auto" Margin="0,4,0,0">
+                <StackPanel Spacing="6" VerticalAlignment="Center" Margin="0,0,16,0">
+                    <TextBlock Text="分别编排视频展台底栏的左、中、右三区组件，插入「分组间隔」可在同区内切分独立胶囊段。"
+                               FontSize="13"
+                               Opacity="0.82"
+                               TextWrapping="Wrap" />
+                    <StackPanel Name="ZoneTabsHost" Orientation="Horizontal" Spacing="6" />
+                </StackPanel>
+                <Button Name="ResetLayoutBtn"
+                        Grid.Column="1"
+                        Padding="12,7"
+                        CornerRadius="8"
+                        VerticalAlignment="Center"
+                        Click="OnResetLayoutClick">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <TextBlock Name="ResetIconText" FontSize="14" VerticalAlignment="Center" />
+                        <TextBlock Text="恢复默认三区布局" FontSize="12.5" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+            </Grid>
+
+            <!-- 单行水平已添加组件条 -->
+            <Border Name="AddedZoneBorder"
+                    CornerRadius="10"
+                    Padding="8,8"
+                    MinHeight="58"
+                    Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1">
+                <Grid ColumnDefinitions="Auto,Auto,*,Auto">
+                    <TextBlock Name="LineGripIcon"
+                               Grid.Column="0"
+                               FontSize="16"
+                               Opacity="0.48"
+                               Margin="4,0,6,0"
+                               VerticalAlignment="Center" />
+
+                    <Button Name="ScrollLeftBtn"
+                            Grid.Column="1"
+                            IsVisible="False"
+                            Width="28" Height="36"
+                            Padding="0"
+                            Margin="0,0,4,0"
+                            CornerRadius="6"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            VerticalAlignment="Center"
+                            Click="OnScrollLeftClick" />
+
+                    <ScrollViewer Name="AddedStripScroll"
+                                  Grid.Column="2"
+                                  HorizontalScrollBarVisibility="Hidden"
+                                  VerticalScrollBarVisibility="Disabled">
+                        <StackPanel Name="AddedChipsPanel"
+                                    Orientation="Horizontal"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    Height="42"
+                                    Spacing="4" />
+                    </ScrollViewer>
+
+                    <Button Name="ScrollRightBtn"
+                            Grid.Column="3"
+                            IsVisible="False"
+                            Width="28" Height="36"
+                            Padding="0"
+                            Margin="4,0,0,0"
+                            CornerRadius="6"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            VerticalAlignment="Center"
+                            Click="OnScrollRightClick" />
+                </Grid>
+            </Border>
+
+            <!-- 水平分割线 -->
+            <Border Height="1.5" Background="{DynamicResource DividerStrokeColorDefaultBrush}" Margin="0,-2,0,0" />
+
+            <!-- 组件库标题与状态提示 -->
+            <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="展台组件库"
+                           FontSize="14"
+                           FontWeight="SemiBold"
+                           VerticalAlignment="Center" />
+                <TextBlock Name="RightStatusHint"
+                           Grid.Column="1"
+                           FontSize="12"
+                           Opacity="0.62"
+                           VerticalAlignment="Center" />
+            </Grid>
+
+            <StackPanel Name="LibrarySectionsHost" Spacing="20" />
+        </StackPanel>
+
+        <!-- 拖拽期间浮于最顶层的实时预览覆层 -->
+        <Canvas Name="DragOverlayCanvas"
+                IsVisible="False"
+                IsHitTestVisible="False"
+                ClipToBounds="False">
+            <Border Name="InsertionIndicator"
+                    IsVisible="False"
+                    Width="2.5"
+                    Height="32"
+                    CornerRadius="1.5"
+                    Background="#FF2563EB" />
+            <Border Name="DragGhostBorder"
+                    IsVisible="False"
+                    Opacity="0.65" />
+        </Canvas>
+    </Grid>
+</UserControl>

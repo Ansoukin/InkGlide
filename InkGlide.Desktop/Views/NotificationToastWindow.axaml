@@ -1,0 +1,89 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="InkGlide.Desktop.Views.NotificationToastWindow"
+        Title="InkGlide 提醒"
+        WindowDecorations="None"
+        TransparencyLevelHint="Transparent"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        CanResize="False"
+        Focusable="False"
+        SizeToContent="WidthAndHeight">
+    <Border Name="ToastOuterHost" Padding="20,16,20,24" Background="Transparent">
+        <Grid Name="ToastRootContainer">
+            <Border Name="ToastCard"
+                    MinWidth="240"
+                    MaxWidth="500"
+                    CornerRadius="23"
+                    BorderThickness="1"
+                    Padding="12,10,12,10"
+                    BoxShadow="0 10 26 0 #34000000, 0 2 8 0 #1C000000">
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                    <Border Name="BadgeCircle"
+                            Width="28"
+                            Height="28"
+                            CornerRadius="14"
+                            VerticalAlignment="Center"
+                            Margin="0,0,10,0">
+                        <TextBlock Name="BadgeIcon"
+                                   FontSize="15"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center" />
+                    </Border>
+
+                    <StackPanel Grid.Column="1"
+                                Spacing="2"
+                                VerticalAlignment="Center"
+                                Margin="0,0,10,0">
+                        <TextBlock Name="TitleText"
+                                   FontSize="13.5"
+                                   FontWeight="SemiBold"
+                                   TextWrapping="Wrap" />
+                        <TextBlock Name="MessageText"
+                                   FontSize="12"
+                                   Opacity="0.78"
+                                   TextWrapping="Wrap"
+                                   IsVisible="False" />
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="2"
+                                Orientation="Horizontal"
+                                Spacing="6"
+                                VerticalAlignment="Center">
+                        <Button Name="PrimaryActionBtn"
+                                IsVisible="False"
+                                Classes="accent"
+                                Padding="12,5"
+                                CornerRadius="14"
+                                FontSize="12"
+                                FontWeight="SemiBold"
+                                Click="OnPrimaryActionClick" />
+                        <Button Name="SecondaryActionBtn"
+                                IsVisible="False"
+                                Padding="10,5"
+                                CornerRadius="14"
+                                FontSize="12"
+                                Click="OnSecondaryActionClick" />
+                        <Button Name="CloseBtn"
+                                Width="26"
+                                Height="26"
+                                Padding="0"
+                                CornerRadius="13"
+                                Background="Transparent"
+                                BorderThickness="0"
+                                Click="OnCloseClick" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <Canvas IsHitTestVisible="False">
+                <Path Name="CountdownRingPath"
+                      StrokeThickness="2"
+                      StrokeLineCap="Round"
+                      StrokeJoin="Round"
+                      IsVisible="False" />
+            </Canvas>
+        </Grid>
+    </Border>
+</Window>

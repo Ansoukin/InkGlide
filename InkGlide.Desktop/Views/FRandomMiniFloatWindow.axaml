@@ -1,0 +1,22 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="InkGlide.Desktop.Views.FRandomMiniFloatWindow"
+        Title="FRandom 迷你悬浮窗"
+        WindowDecorations="None"
+        ShowInTaskbar="False"
+        CanResize="False"
+        Topmost="False"
+        TransparencyLevelHint="Transparent"
+        Background="Transparent"
+        SizeToContent="WidthAndHeight">
+    <Border CornerRadius="14"
+            Padding="8,6"
+            Margin="6"
+            Background="#EA1D2229"
+            BorderBrush="#55FFFFFF"
+            BorderThickness="1"
+            BoxShadow="0 6 18 0 #55000000"
+            PointerPressed="OnDragPointerPressed">
+        <StackPanel x:Name="ButtonsHost" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" />
+    </Border>
+</Window>

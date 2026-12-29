@@ -1,0 +1,106 @@
+<faWindowing:FAAppWindow xmlns="https://github.com/avaloniaui"
+                         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                         xmlns:fa="using:FluentAvalonia.UI.Controls"
+                         xmlns:faWindowing="using:FluentAvalonia.UI.Windowing"
+                         xmlns:controls="using:InkGlide.Desktop.Controls"
+                         x:Class="InkGlide.Desktop.Views.FRandomMainWindow"
+                         Title="InkGlide · 课堂点名与计时"
+                         Width="1020" Height="680"
+                         MinWidth="780" MinHeight="540"
+                         WindowStartupLocation="CenterScreen"
+                         TransparencyLevelHint="Mica,None"
+                         Background="{DynamicResource SolidBackgroundFillColorBaseBrush}">
+    <Grid RowDefinitions="48,*">
+        <!-- 顶部标题栏：左标识与实时学科胶囊 + 右精简模式与设置入口（避开原生窗口三键） -->
+        <Grid Grid.Row="0"
+              ColumnDefinitions="*,Auto"
+              Margin="16,0,148,0"
+              Background="Transparent"
+              WindowDecorationProperties.ElementRole="TitleBar">
+            <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
+                <controls:BrandLogoIcon Width="20" Height="20" VerticalAlignment="Center" />
+                <TextBlock Text="课堂点名与计时" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                <Border x:Name="SubjectLinkageBadge"
+                        CornerRadius="10"
+                        Padding="9,2"
+                        Background="#2210B981"
+                        BorderBrush="#4410B981"
+                        BorderThickness="1"
+                        IsVisible="False"
+                        VerticalAlignment="Center">
+                    <TextBlock x:Name="SubjectLinkageText"
+                               FontSize="11.5"
+                               FontWeight="Medium"
+                               Foreground="#FF10B981" />
+                </Border>
+            </StackPanel>
+
+            <StackPanel Grid.Column="1"
+                        Orientation="Horizontal"
+                        Spacing="10"
+                        VerticalAlignment="Center"
+                        WindowDecorationProperties.ElementRole="User">
+                <ToggleSwitch x:Name="SimpleModeToggle"
+                              OnContent="精简"
+                              OffContent="完整"
+                              VerticalAlignment="Center"
+                              IsCheckedChanged="OnSimpleModeChanged" />
+                <Button x:Name="OpenSettingsButton"
+                        Padding="10,5"
+                        CornerRadius="6"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        ToolTip.Tip="打开点名与计时设置"
+                        Click="OnOpenSettingsClick" />
+            </StackPanel>
+        </Grid>
+
+        <!-- 主体：Fluent 2 导航侧栏 + 大圆角主画布 + 底部实时状态栏 -->
+        <fa:FANavigationView x:Name="NavView"
+                             Grid.Row="1"
+                             PaneDisplayMode="Left"
+                             OpenPaneLength="204"
+                             IsSettingsVisible="False"
+                             IsBackButtonVisible="False"
+                             IsPaneOpen="True"
+                             ItemInvoked="OnNavigationItemInvoked">
+            <Border CornerRadius="8,0,0,0"
+                    Background="{DynamicResource LayerFillColorDefaultBrush}"
+                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1,1,0,0">
+                <Grid RowDefinitions="*,Auto">
+                    <ScrollViewer x:Name="MainScrollViewer"
+                                  Padding="30,20,30,24"
+                                  VerticalScrollBarVisibility="Auto">
+                        <StackPanel x:Name="PageContentHost"
+                                    Spacing="14"
+                                    MaxWidth="820"
+                                    HorizontalAlignment="Stretch" />
+                    </ScrollViewer>
+
+                    <!-- 底部实时状态与校时栏 -->
+                    <Border Grid.Row="1"
+                            Padding="22,8"
+                            BorderThickness="0,1,0,0"
+                            BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                            Background="{DynamicResource SolidBackgroundFillColorSecondaryBrush}">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock x:Name="StatusFooterText"
+                                       Text="就绪 · 长按桌面批注栏「点名」按钮可滑动 1–6 人一秒闪抽"
+                                       FontSize="12"
+                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                       VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis" />
+                            <TextBlock x:Name="ClockFooterText"
+                                       Grid.Column="1"
+                                       FontSize="12"
+                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                       VerticalAlignment="Center"
+                                       Margin="14,0,0,0" />
+                        </Grid>
+                    </Border>
+                </Grid>
+            </Border>
+        </fa:FANavigationView>
+    </Grid>
+</faWindowing:FAAppWindow>

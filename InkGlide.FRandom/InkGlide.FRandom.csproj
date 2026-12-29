@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>InkGlide.FRandom</RootNamespace>
+    <AssemblyName>InkGlide.FRandom</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\InkGlide.Core\InkGlide.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(UseLocalClassFabricProjects)' == 'true'">
+    <ProjectReference Include="$(ClassFabricLocalRoot)\ClassIsland.Suite.Ui\ClassIsland.Suite.Ui.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(UseLocalClassFabricProjects)' != 'true'">
+    <PackageReference Include="ClassIsland.Suite.Ui" Version="$(SuitePackageVersion)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="$(AvaloniaVersion)" />
+    <PackageReference Include="FluentAvaloniaUI" Version="$(FluentAvaloniaVersion)" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,57 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="InkGlide.Desktop.Views.ScreenRegionCaptureWindow"
+        Title="InkGlide 区域截屏"
+        WindowDecorations="None"
+        Background="#FF000000"
+        Topmost="True"
+        ShowInTaskbar="False"
+        CanResize="False">
+    <Grid Name="CaptureRoot"
+          PointerPressed="OnRootPointerPressed"
+          PointerMoved="OnRootPointerMoved"
+          PointerReleased="OnRootPointerReleased">
+        <Image Name="BackdropImage" Stretch="Fill" />
+        <Canvas Name="SelectionCanvas" Background="#66000000">
+            <Border Name="SelectionBox"
+                    IsVisible="False"
+                    BorderBrush="#FF38BDF8"
+                    BorderThickness="2"
+                    Background="#1838BDF8" />
+        </Canvas>
+
+        <Border HorizontalAlignment="Center"
+                VerticalAlignment="Top"
+                Margin="0,18,0,0"
+                Padding="16,8"
+                CornerRadius="16"
+                Background="#E61E293B">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+                <TextBlock Text="按住拖动框选截屏区域，或直接点击全屏保存（按 Esc 取消）"
+                           Foreground="White"
+                           FontSize="13"
+                           VerticalAlignment="Center" />
+                <Button Content="全屏截屏" Click="OnCaptureFullScreenClick" Padding="10,4" />
+                <Button Content="取消" Click="OnCancelClick" Padding="10,4" />
+            </StackPanel>
+        </Border>
+
+        <Border Name="ActionPanel"
+                IsVisible="False"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Bottom"
+                Margin="0,0,0,28"
+                Padding="12,8"
+                CornerRadius="14"
+                Background="#EE1E293B"
+                BorderBrush="#55FFFFFF"
+                BorderThickness="1">
+            <StackPanel Orientation="Horizontal" Spacing="10">
+                <Button Content="保存并复制" Background="#FF0078D4" Foreground="White" Padding="14,6" Click="OnSaveAndCopyClick" />
+                <Button Content="插入自由白板" Padding="14,6" Click="OnInsertWhiteboardClick" />
+                <Button Content="重新框选" Padding="12,6" Click="OnReselectClick" />
+                <Button Content="取消" Padding="12,6" Click="OnCancelClick" />
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>

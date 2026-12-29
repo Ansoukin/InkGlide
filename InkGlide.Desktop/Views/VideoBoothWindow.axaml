@@ -1,0 +1,181 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="InkGlide.Desktop.Views.VideoBoothWindow"
+        Title="InkGlide 视频展台"
+        WindowDecorations="None"
+        Background="#FF333333"
+        Topmost="True"
+        ShowInTaskbar="True"
+        CanResize="False">
+    <Grid Name="RootGrid" Background="#FF333333">
+        <!-- 全屏展台投影视口与同步仿射墨迹层（零顶部杂栏） -->
+        <ContentControl Name="SurfaceHost" />
+
+        <!-- 拍照瞬间柔和快门闪白层 -->
+        <Border Name="ShutterFlashOverlay"
+                IsVisible="False"
+                IsHitTestVisible="False"
+                Background="White"
+                Opacity="0" />
+
+        <!-- 无摄像头或设备占用时的居中静默占位提示 -->
+        <StackPanel Name="CameraPlaceholderPanel"
+                    IsVisible="False"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Spacing="14"
+                    MaxWidth="480">
+            <TextBlock Name="CameraPlaceholderIcon"
+                       FontSize="42"
+                       Foreground="#FF9CA3AF"
+                       HorizontalAlignment="Center" />
+            <TextBlock Name="CameraPlaceholderTitle"
+                       Text="正在查找展台设备..."
+                       FontSize="22"
+                       FontWeight="Medium"
+                       Foreground="#FFD1D5DB"
+                       HorizontalAlignment="Center" />
+            <TextBlock Name="CameraPlaceholderDesc"
+                       Text="连接 USB 摄像头或高拍仪后将自动出图，也可直接导入本地试卷照片讲评。"
+                       FontSize="13.5"
+                       Foreground="#FF9CA3AF"
+                       TextWrapping="Wrap"
+                       TextAlignment="Center" />
+            <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center" Margin="0,4,0,0">
+                <Button Name="RetryCameraBtn"
+                        Content="重新检测设备"
+                        Classes="accent"
+                        Padding="16,8"
+                        CornerRadius="8"
+                        Click="OnRetryCameraClick" />
+                <Button Name="ImportPhotoEmptyBtn"
+                        Content="导入试卷照片"
+                        Padding="16,8"
+                        CornerRadius="8"
+                        Background="#28FFFFFF"
+                        Foreground="White"
+                        BorderThickness="0"
+                        Click="OnImportPhotoEmptyClick" />
+            </StackPanel>
+        </StackPanel>
+
+        <!-- 四角透视矫正覆层（含半透明蓝线框与 4 枚可拖拽角点句柄） -->
+        <Canvas Name="PerspectiveOverlayCanvas" IsVisible="False" Background="Transparent" />
+
+        <!-- 仅在四角透视编辑期间显示的极简确认浮条 -->
+        <Border Name="PerspectiveActionBar"
+                IsVisible="False"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Top"
+                Margin="0,16,0,0"
+                Padding="12,8"
+                CornerRadius="10"
+                Background="#F0F4F4F5"
+                BorderBrush="#FFA1A1AA"
+                BorderThickness="1"
+                BoxShadow="0 8 24 0 #44000000">
+            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <TextBlock Text="拖动画面四角蓝色圆点框选试卷边缘"
+                           FontSize="12.5"
+                           Foreground="#FF18181B"
+                           VerticalAlignment="Center" />
+                <Button Content="复位四角"
+                        Padding="10,5"
+                        CornerRadius="6"
+                        Background="#14000000"
+                        Foreground="#FF18181B"
+                        BorderThickness="0"
+                        Click="OnResetPerspectiveClick" />
+                <Button Content="完成矫正"
+                        Classes="accent"
+                        Padding="12,5"
+                        CornerRadius="6"
+                        Click="OnFinishPerspectiveClick" />
+            </StackPanel>
+        </Border>
+
+        <!-- 向上弹出的统一二级面板容器（展台参数菜单 / 画笔 / 橡皮 / 漫游 / 导出工具 / 虚拟相册） -->
+        <ThemeVariantScope Name="PopupThemeScope"
+                           RequestedThemeVariant="Light"
+                           HorizontalAlignment="Stretch"
+                           VerticalAlignment="Bottom">
+            <Border Name="ActivePopupCard"
+                    IsVisible="False"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Bottom"
+                    Margin="12,0,12,64"
+                    Padding="14,12"
+                    MinWidth="280"
+                    MaxWidth="520"
+                    CornerRadius="12"
+                    Background="#FFF4F4F5"
+                    BorderBrush="#FFD4D4D8"
+                    BorderThickness="1"
+                    BoxShadow="0 12 32 0 #55000000, 0 2 8 0 #26000000">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                            <TextBlock Name="PopupHeaderIcon" FontSize="15" Foreground="#FF18181B" VerticalAlignment="Center" />
+                            <TextBlock Name="PopupHeaderTitle" FontSize="13.5" FontWeight="SemiBold" Foreground="#FF18181B" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <Button Name="PopupCloseBtn"
+                                Grid.Column="1"
+                                Width="26" Height="26"
+                                Padding="0"
+                                CornerRadius="13"
+                                Background="Transparent"
+                                Foreground="#FF18181B"
+                                BorderThickness="0"
+                                Click="OnClosePopupClick" />
+                    </Grid>
+                    <StackPanel Name="PopupBodyHost" Spacing="10" />
+                </StackPanel>
+            </Border>
+        </ThemeVariantScope>
+
+        <!-- 底部三段式分组胶囊栏（深色展台视口自动配高对比浅色胶囊，图标在上中文在下） -->
+        <Grid Name="BottomDockGrid"
+              VerticalAlignment="Bottom"
+              HorizontalAlignment="Stretch"
+              Margin="6,0,6,6">
+            <!-- 左下区域：快捷退出 + 虚拟分页导航 + 展台设置 -->
+            <StackPanel Name="LeftZoneHost"
+                        HorizontalAlignment="Left"
+                        VerticalAlignment="Bottom"
+                        Orientation="Horizontal"
+                        Spacing="4"
+                        RenderTransformOrigin="0,1" />
+
+            <!-- 底中区域：展台采集增强组 | 批注与漫游组 | 工具与退出组 -->
+            <StackPanel Name="CenterZoneHost"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Bottom"
+                        Orientation="Horizontal"
+                        Spacing="4"
+                        RenderTransformOrigin="0.5,1" />
+
+            <!-- 右下区域：一键回直播页 + 虚拟相册预览 -->
+            <StackPanel Name="RightZoneHost"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Bottom"
+                        Orientation="Horizontal"
+                        Spacing="4"
+                        RenderTransformOrigin="1,1" />
+        </Grid>
+
+        <!-- 顶部轻提示胶囊 -->
+        <Border Name="ToastBorder"
+                IsVisible="False"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Top"
+                Margin="0,18,0,0"
+                Padding="14,7"
+                CornerRadius="14"
+                Background="#E8111827"
+                BorderBrush="#5538BDF8"
+                BorderThickness="1"
+                IsHitTestVisible="False">
+            <TextBlock Name="ToastText" Foreground="White" FontSize="13" />
+        </Border>
+    </Grid>
+</Window>

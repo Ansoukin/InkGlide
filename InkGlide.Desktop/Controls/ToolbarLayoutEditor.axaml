@@ -1,0 +1,148 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="InkGlide.Desktop.Controls.ToolbarLayoutEditor">
+    <Grid Name="EditorRootGrid">
+        <StackPanel Spacing="18">
+            <!-- 顶部引导文案与配置方案管理 -->
+            <Grid ColumnDefinitions="*,Auto" Margin="0,4,0,0">
+                <TextBlock Text="以下组件将显示在桌面批注栏上，从组件库拖动组件以添加组件。"
+                           FontSize="13"
+                           Opacity="0.82"
+                           TextWrapping="Wrap"
+                           VerticalAlignment="Center"
+                           Margin="0,0,20,0" />
+                <StackPanel Grid.Column="1"
+                            Orientation="Horizontal"
+                            Spacing="4"
+                            VerticalAlignment="Center">
+                    <StackPanel Spacing="4" Margin="0,0,6,0">
+                        <TextBlock Text="配置方案" FontSize="11.5" Opacity="0.68" />
+                        <ComboBox Name="ProfileCombo"
+                                  MinWidth="156"
+                                  MaxWidth="240"
+                                  SelectionChanged="OnProfileSelectionChanged" />
+                    </StackPanel>
+                    <Button Name="ResetLayoutBtn"
+                            Width="32" Height="32"
+                            Padding="0"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            VerticalAlignment="Bottom"
+                            ToolTip.Tip="恢复默认布局"
+                            Click="OnResetLayoutClick" />
+                    <Button Name="NewProfileBtn"
+                            Width="32" Height="32"
+                            Padding="0"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            VerticalAlignment="Bottom"
+                            ToolTip.Tip="新建配置方案"
+                            Click="OnNewProfileClick" />
+                    <Button Name="DuplicateProfileBtn"
+                            Width="32" Height="32"
+                            Padding="0"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            VerticalAlignment="Bottom"
+                            ToolTip.Tip="复制当前方案"
+                            Click="OnDuplicateProfileClick" />
+                    <Button Name="DeleteProfileBtn"
+                            Width="32" Height="32"
+                            Padding="0"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            VerticalAlignment="Bottom"
+                            ToolTip.Tip="删除当前方案"
+                            Click="OnDeleteProfileClick" />
+                </StackPanel>
+            </Grid>
+
+            <!-- 单行水平已添加组件条：隐藏生硬横向滚动条，提供滚轮横滑与按需显现的左右翻页箭头 -->
+            <Border Name="AddedZoneBorder"
+                    CornerRadius="10"
+                    Padding="8,8"
+                    MinHeight="58"
+                    Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1">
+                <Grid ColumnDefinitions="Auto,Auto,*,Auto">
+                    <TextBlock Name="LineGripIcon"
+                               Grid.Column="0"
+                               FontSize="16"
+                               Opacity="0.48"
+                               Margin="4,0,6,0"
+                               VerticalAlignment="Center" />
+
+                    <Button Name="ScrollLeftBtn"
+                            Grid.Column="1"
+                            IsVisible="False"
+                            Width="28" Height="36"
+                            Padding="0"
+                            Margin="0,0,4,0"
+                            CornerRadius="6"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            VerticalAlignment="Center"
+                            Click="OnScrollLeftClick" />
+
+                    <ScrollViewer Name="AddedStripScroll"
+                                  Grid.Column="2"
+                                  HorizontalScrollBarVisibility="Hidden"
+                                  VerticalScrollBarVisibility="Disabled">
+                        <StackPanel Name="AddedChipsPanel"
+                                    Orientation="Horizontal"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    Height="42"
+                                    Spacing="4" />
+                    </ScrollViewer>
+
+                    <Button Name="ScrollRightBtn"
+                            Grid.Column="3"
+                            IsVisible="False"
+                            Width="28" Height="36"
+                            Padding="0"
+                            Margin="4,0,0,0"
+                            CornerRadius="6"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            VerticalAlignment="Center"
+                            Click="OnScrollRightClick" />
+                </Grid>
+            </Border>
+
+            <!-- 水平分割线 -->
+            <Border Height="1.5" Background="{DynamicResource DividerStrokeColorDefaultBrush}" Margin="0,-2,0,0" />
+
+            <!-- 组件库 / 组件信息 页签栏 -->
+            <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Name="MainTabsHost" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" />
+                <TextBlock Name="RightStatusHint"
+                           Grid.Column="1"
+                           FontSize="12"
+                           Opacity="0.60"
+                           VerticalAlignment="Center" />
+            </Grid>
+
+            <!-- 分组式无边框组件库 -->
+            <StackPanel Name="LibraryGroupsHost" Spacing="20" Margin="0,4,0,8" />
+
+            <!-- 选中组件信息页签 -->
+            <StackPanel Name="SelectedComponentSettingsHost" Spacing="10" IsVisible="False" Margin="0,4,0,0" />
+        </StackPanel>
+
+        <!-- 顶层托管拖拽实时视觉快照与蓝色插入线层 -->
+        <Canvas Name="DragOverlayCanvas" IsHitTestVisible="False">
+            <Border Name="InsertionCaret"
+                    IsVisible="False"
+                    Width="2.5"
+                    Height="30"
+                    CornerRadius="1.25"
+                    Background="#FF38BDF8" />
+            <Border Name="DragGhostBorder"
+                    IsVisible="False"
+                    CornerRadius="8"
+                    Opacity="0.65" />
+        </Canvas>
+    </Grid>
+</UserControl>

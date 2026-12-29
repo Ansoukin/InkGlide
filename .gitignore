@@ -1,0 +1,28 @@
+# .NET / Visual Studio / Rider
+bin/
+obj/
+.vs/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.DotSettings.user
+TestResults/
+out/
+
+# 本地密钥与运行时数据
+.env
+*.secrets.g.cs
+Data/
+.portable
+Logs/
+Recovery/
+Cache/
+
+# 打包临时产物
+*.nupkg
+*.snupkg
+*.zip
+*.exe
+!**/Assets/**

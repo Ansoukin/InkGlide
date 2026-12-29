@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <RootNamespace>InkGlide.Booth</RootNamespace>
+    <AssemblyName>InkGlide.Booth</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\InkGlide.Core\InkGlide.Core.csproj" />
+    <ProjectReference Include="..\InkGlide.Ink\InkGlide.Ink.csproj" />
+  </ItemGroup>
+
+</Project>

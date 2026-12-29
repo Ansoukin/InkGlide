@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="WelcomeTitle" xml:space="preserve"><value>欢迎使用 InkGlide</value></data>
+  <data name="WelcomeSubtitle" xml:space="preserve"><value>只需 5 个简短步骤，完成大屏手感校准、批注习惯与 ClassFabric 协同设置</value></data>
+  <data name="StartCustomSetup" xml:space="preserve"><value>开始自定义配置</value></data>
+  <data name="ApplyPresetDirect" xml:space="preserve"><value>一键套用场景预设</value></data>
+  <data name="FinishAndLaunch" xml:space="preserve"><value>开始使用 InkGlide</value></data>
+</root>

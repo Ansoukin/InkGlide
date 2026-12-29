@@ -1,0 +1,47 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="InkGlide.Desktop.Controls.RadialSlotWheelEditor">
+    <Border Classes="settings-card" Padding="16">
+        <Grid ColumnDefinitions="260,18,*" RowDefinitions="Auto,12,Auto">
+            <!-- 标题行 -->
+            <Grid Grid.Row="0" Grid.ColumnSpan="3" ColumnDefinitions="*,Auto">
+                <StackPanel Spacing="2">
+                    <TextBlock Text="环形悬浮球外圈槽位编辑器" FontSize="15" FontWeight="SemiBold" />
+                    <TextBlock x:Name="SelectionHintText"
+                               Text="点击左侧圆盘任意扇区选中槽位，再点击右侧砖块即时替换或互换。"
+                               FontSize="12" Opacity="0.72" TextWrapping="Wrap" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <TextBlock Text="槽位数" VerticalAlignment="Center" FontSize="12.5" Opacity="0.8" />
+                    <ComboBox x:Name="SlotCountCombo" Width="88" SelectedIndex="2" SelectionChanged="OnSlotCountChanged">
+                        <ComboBoxItem Content="6 槽" Tag="6" />
+                        <ComboBoxItem Content="7 槽" Tag="7" />
+                        <ComboBoxItem Content="8 槽" Tag="8" />
+                    </ComboBox>
+                    <Button Content="恢复默认" Click="OnResetDefaultsClick" />
+                </StackPanel>
+            </Grid>
+
+            <!-- 左侧：所见即所得环形扇区预览轮盘 -->
+            <Border Grid.Row="2" Grid.Column="0"
+                    CornerRadius="12"
+                    Padding="8"
+                    Background="{DynamicResource SubtleFillColorSecondaryBrush}"
+                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1">
+                <StackPanel Spacing="8" HorizontalAlignment="Center">
+                    <Canvas x:Name="WheelCanvas" Width="232" Height="232" />
+                    <TextBlock x:Name="SelectedSlotBadge"
+                               HorizontalAlignment="Center"
+                               FontSize="12"
+                               Opacity="0.82" />
+                </StackPanel>
+            </Border>
+
+            <!-- 右侧：3 列可点击功能砖块库 -->
+            <ScrollViewer Grid.Row="2" Grid.Column="2" MaxHeight="264" VerticalScrollBarVisibility="Auto">
+                <UniformGrid x:Name="ToolPaletteGrid" Columns="3" />
+            </ScrollViewer>
+        </Grid>
+    </Border>
+</UserControl>

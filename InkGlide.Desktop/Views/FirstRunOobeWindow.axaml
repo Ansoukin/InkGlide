@@ -1,0 +1,642 @@
+<faWindowing:FAAppWindow xmlns="https://github.com/avaloniaui"
+                         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                         xmlns:fa="clr-namespace:FluentAvalonia.UI.Controls;assembly=FluentAvalonia"
+                         xmlns:faWindowing="clr-namespace:FluentAvalonia.UI.Windowing;assembly=FluentAvalonia"
+                         xmlns:icons="clr-namespace:ClassIsland.Suite.Ui.Icons;assembly=ClassIsland.Suite.Ui"
+                         xmlns:controls="using:InkGlide.Desktop.Controls"
+                         x:Class="InkGlide.Desktop.Views.FirstRunOobeWindow"
+                         Title="InkGlide"
+                         Width="840" Height="640"
+                         MinWidth="680" MinHeight="500"
+                         WindowStartupLocation="CenterScreen"
+                         TransparencyLevelHint="Mica,AcrylicBlur,None">
+    <Grid RowDefinitions="Auto,Auto,*,Auto,Auto">
+        <!-- 欢迎页整窗品牌底色：由窗口底色叠加 5.5% 强调色薄罩推导，浅色/深色与自定义主题色自动适配 -->
+        <Border x:Name="WelcomeBaseBackdrop"
+                Grid.RowSpan="5"
+                IsHitTestVisible="False"
+                Background="{DynamicResource SolidBackgroundFillColorBaseBrush}" />
+        <Border x:Name="WelcomeTintBackdrop"
+                Grid.RowSpan="5"
+                IsHitTestVisible="False"
+                Opacity="0.055"
+                Background="{DynamicResource AccentFillColorDefaultBrush}" />
+
+        <!-- 顶部 32px 透明拖拽区：不额外铺底色，避免在 Mica 与品牌页上方出现割裂灰带 -->
+        <StackPanel Grid.Row="0"
+                    Height="32"
+                    Orientation="Horizontal"
+                    Background="Transparent"
+                    PointerPressed="OnTitleBarPointerPressed">
+            <controls:BrandLogoIcon Width="18" Height="18" Margin="10,0,0,0" VerticalAlignment="Center" />
+            <TextBlock x:Name="WindowHeaderTitleText"
+                       Text="InkGlide"
+                       Margin="10,0,0,0"
+                       FontSize="12"
+                       VerticalAlignment="Center"
+                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+        </StackPanel>
+
+        <!-- 步骤栏：仅在中间 5 个配置步骤显示胶囊进度条与「步骤 x/5」 -->
+        <Grid x:Name="StepStatusRow"
+              Grid.Row="1"
+              Margin="32,14,32,6"
+              ColumnDefinitions="*,Auto"
+              IsVisible="False">
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                <StackPanel x:Name="StepCapsuleContainer" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" />
+                <TextBlock x:Name="StepProgressLabel"
+                           VerticalAlignment="Center"
+                           FontSize="12"
+                           Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+            </StackPanel>
+        </Grid>
+
+        <!-- 主内容区：7 页声明式 Fluent 2 滑动轮播 -->
+        <Grid Grid.Row="2">
+            <Carousel x:Name="StepCarousel" SelectedIndex="0">
+                <Carousel.PageTransition>
+                    <PageSlide Duration="0:0:0.28" Orientation="Horizontal" />
+                </Carousel.PageTransition>
+
+                <!-- Step 0 · 欢迎页：同心圆强调色光晕 + 大字号问候语品牌页 -->
+                <Grid x:Name="WelcomeStage" ClipToBounds="True">
+                    <Grid.Styles>
+                        <Style Selector="TextBlock.hero-greeting">
+                            <Setter Property="RenderTransform">
+                                <Setter.Value>
+                                    <TranslateTransform Y="0" />
+                                </Setter.Value>
+                            </Setter>
+                            <Style.Animations>
+                                <Animation Duration="0:0:0.55" Delay="0:0:0.06" FillMode="Both" Easing="0.16, 1, 0.3, 1">
+                                    <KeyFrame Cue="0%">
+                                        <Setter Property="Opacity" Value="0" />
+                                        <Setter Property="TranslateTransform.Y" Value="22" />
+                                    </KeyFrame>
+                                    <KeyFrame Cue="100%">
+                                        <Setter Property="Opacity" Value="1" />
+                                        <Setter Property="TranslateTransform.Y" Value="0" />
+                                    </KeyFrame>
+                                </Animation>
+                            </Style.Animations>
+                        </Style>
+                        <Style Selector="TextBlock.hero-subtitle">
+                            <Setter Property="RenderTransform">
+                                <Setter.Value>
+                                    <TranslateTransform Y="0" />
+                                </Setter.Value>
+                            </Setter>
+                            <Style.Animations>
+                                <Animation Duration="0:0:0.55" Delay="0:0:0.18" FillMode="Both" Easing="0.16, 1, 0.3, 1">
+                                    <KeyFrame Cue="0%">
+                                        <Setter Property="Opacity" Value="0" />
+                                        <Setter Property="TranslateTransform.Y" Value="18" />
+                                    </KeyFrame>
+                                    <KeyFrame Cue="100%">
+                                        <Setter Property="Opacity" Value="1" />
+                                        <Setter Property="TranslateTransform.Y" Value="0" />
+                                    </KeyFrame>
+                                </Animation>
+                            </Style.Animations>
+                        </Style>
+                        <Style Selector="Grid#OobeRings">
+                            <Style.Animations>
+                                <Animation Duration="0:0:1.1" FillMode="Both" Easing="0, 0, 0.2, 1">
+                                    <KeyFrame Cue="0%">
+                                        <Setter Property="Opacity" Value="0" />
+                                    </KeyFrame>
+                                    <KeyFrame Cue="100%">
+                                        <Setter Property="Opacity" Value="1" />
+                                    </KeyFrame>
+                                </Animation>
+                            </Style.Animations>
+                        </Style>
+                    </Grid.Styles>
+
+                    <!-- 5 环同心细描边 + 中心径向软光晕 -->
+                    <Grid x:Name="OobeRings"
+                          Margin="0,-36,0,0"
+                          HorizontalAlignment="Center"
+                          VerticalAlignment="Center"
+                          IsHitTestVisible="False">
+                        <Ellipse Width="860" Height="860" Opacity="0.10"
+                                 Stroke="{DynamicResource AccentFillColorDefaultBrush}" StrokeThickness="1" />
+                        <Ellipse Width="700" Height="700" Opacity="0.14"
+                                 Stroke="{DynamicResource AccentFillColorDefaultBrush}" StrokeThickness="1" />
+                        <Ellipse Width="545" Height="545" Opacity="0.18"
+                                 Stroke="{DynamicResource AccentFillColorDefaultBrush}" StrokeThickness="1" />
+                        <Ellipse Width="410" Height="410" Opacity="0.23"
+                                 Stroke="{DynamicResource AccentFillColorDefaultBrush}" StrokeThickness="1" />
+                        <Ellipse Width="300" Height="300" Opacity="0.30"
+                                 Stroke="{DynamicResource AccentFillColorDefaultBrush}" StrokeThickness="1" />
+                        <Ellipse Width="250" Height="250" Opacity="0.40"
+                                 Fill="{DynamicResource AccentFillColorDefaultBrush}">
+                            <Ellipse.OpacityMask>
+                                <RadialGradientBrush Center="50%, 50%">
+                                    <GradientStop Offset="0.0" Color="#ffffffff" />
+                                    <GradientStop Offset="0.55" Color="#b3ffffff" />
+                                    <GradientStop Offset="1.0" Color="#00ffffff" />
+                                </RadialGradientBrush>
+                            </Ellipse.OpacityMask>
+                        </Ellipse>
+                    </Grid>
+
+                    <StackPanel Margin="32,0"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                Spacing="8">
+                        <controls:BrandLogoIcon Width="68" Height="68"
+                                                HorizontalAlignment="Center"
+                                                Margin="0,0,0,6" />
+                        <TextBlock Classes="hero-greeting"
+                                   Text="你好"
+                                   HorizontalAlignment="Center"
+                                   FontSize="84"
+                                   FontWeight="ExtraBold"
+                                   Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                        <TextBlock Classes="hero-subtitle"
+                                   Text="欢迎使用 InkGlide"
+                                   HorizontalAlignment="Center"
+                                   FontSize="20"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+                </Grid>
+
+                <!-- Step 1 · 语言、开源许可与隐私承诺 -->
+                <ScrollViewer>
+                    <StackPanel Margin="32,12,32,24" Spacing="12">
+                        <TextBlock Text="开源许可与隐私声明" Theme="{StaticResource TitleTextBlockStyle}" />
+                        <TextBlock Text="InkGlide 是一款免费开源软件，完全在本地运行，零广告、零强制联网。"
+                                   TextWrapping="Wrap"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+
+                        <Border BorderBrush="{DynamicResource ControlElevationBorderBrush}"
+                                Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                                BorderThickness="1" CornerRadius="8" Padding="16">
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="GNU General Public License v3.0 (GPLv3)" FontWeight="SemiBold" />
+                                <TextBlock Text="本项目以 GNU GPLv3 协议开源，致谢 ClassIsland、InkCanvasForClass CE (1.8.1.2)、SecRandom (3.2.0)、Inkeys、Weblate 与 Sentry 社区基础设施。"
+                                           TextWrapping="Wrap" FontSize="12.5"
+                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border BorderBrush="{DynamicResource ControlElevationBorderBrush}"
+                                Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                                BorderThickness="1" CornerRadius="8" Padding="16">
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="数据与隐私保护承诺" FontWeight="SemiBold" />
+                                <TextBlock Text="匿名崩溃诊断严格执行本地前置脱敏：绝不采集或上传任何学生姓名、学号、班级名册、抽选历史、编排规则、板书内容或展台画面。"
+                                           TextWrapping="Wrap" FontSize="12.5"
+                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                        </Border>
+
+                        <fa:FASettingsExpander Header="匿名 Sentry 崩溃报告"
+                                               Description="仅在异常发生时上报脱敏堆栈与显卡渲染档位，帮助持续改善大屏稳定性。">
+                            <fa:FASettingsExpander.IconSource>
+                                <fa:FAFontIconSource FontFamily="{DynamicResource InkGlideFluentIconsFont}"
+                                                     Glyph="{x:Static icons:FluentIcons.ShieldRegular}" />
+                            </fa:FASettingsExpander.IconSource>
+                            <fa:FASettingsExpander.Footer>
+                                <ToggleSwitch x:Name="SentryToggle" IsChecked="True" IsCheckedChanged="OnSentryToggleChanged" />
+                            </fa:FASettingsExpander.Footer>
+                        </fa:FASettingsExpander>
+
+                        <fa:FASettingsExpander Header="跟随 ClassFabric 语言设置"
+                                               Description="接入本地总线时自动同步宿主语言（当前基准语种：简体中文 zh-Hans）。">
+                            <fa:FASettingsExpander.IconSource>
+                                <fa:FAFontIconSource FontFamily="{DynamicResource InkGlideFluentIconsFont}"
+                                                     Glyph="{x:Static icons:FluentIcons.GlobeRegular}" />
+                            </fa:FASettingsExpander.IconSource>
+                            <fa:FASettingsExpander.Footer>
+                                <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                    <TextBlock x:Name="HostLanguageStatusText"
+                                               Text="独立运行"
+                                               FontSize="12"
+                                               VerticalAlignment="Center"
+                                               Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                    <ToggleSwitch x:Name="FollowHostLanguageToggle" IsChecked="True" IsCheckedChanged="OnFollowHostLanguageChanged" />
+                                </StackPanel>
+                            </fa:FASettingsExpander.Footer>
+                        </fa:FASettingsExpander>
+
+                        <CheckBox x:Name="LicenseAgreeCheck"
+                                  Margin="4,4,0,0"
+                                  FontWeight="SemiBold"
+                                  Content="我已阅读并同意 GNU GPLv3 开源许可协议及本地隐私声明"
+                                  IsCheckedChanged="OnLicenseAgreeChanged" />
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- Step 2 · 设备类型与书写手感 -->
+                <ScrollViewer>
+                    <StackPanel Margin="32,12,32,24" Spacing="10">
+                        <TextBlock Text="设备类型与书写手感" Theme="{StaticResource TitleTextBlockStyle}" />
+                        <TextBlock Text="选择当前授课设备类型，自动匹配画布刷新率、红外断触接续与手掌擦除手感。"
+                                   Margin="0,0,0,4" TextWrapping="Wrap"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+
+                        <fa:FASettingsExpander Header="设备场景预设"
+                                               Description="决定默认画布帧率、压感来源与触控优化档位。">
+                            <fa:FASettingsExpander.IconSource>
+                                <fa:FAFontIconSource FontFamily="{DynamicResource InkGlideFluentIconsFont}"
+                                                     Glyph="{x:Static icons:FluentIcons.BoardRegular}" />
+                            </fa:FASettingsExpander.IconSource>
+                            <fa:FASettingsExpander.Footer>
+                                <ComboBox x:Name="DevicePresetCombo" Width="250" SelectedIndex="0" SelectionChanged="OnDevicePresetChanged">
+                                    <ComboBoxItem Content="教学触控大屏（推荐）" />
+                                    <ComboBoxItem Content="极简纯净批注（轻量化/低配 OPS）" />
+                                    <ComboBoxItem Content="普通电脑 / 笔记本 / 数位板" />
+                                </ComboBox>
+                            </fa:FASettingsExpander.Footer>
+                        </fa:FASettingsExpander>
+
+                        <fa:FASettingsExpander Header="红外大屏断触自动接续"
+                                               Description="自动桥接红外触摸框短时断帧，消除快速板书时的笔迹断线。">
+                            <fa:FASettingsExpander.IconSource>
+                                <fa:FAFontIconSource FontFamily="{DynamicResource InkGlideFluentIconsFont}"
+                                                     Glyph="{x:Static icons:FluentIcons.PenRegular}" />
+                            </fa:FASettingsExpander.IconSource>
+                            <fa:FASettingsExpander.Footer>
+                                <ToggleSwitch x:Name="TouchReconnectToggle" IsChecked="True" IsCheckedChanged="OnTouchReconnectChanged" />
+                            </fa:FASettingsExpander.Footer>
+                        </fa:FASettingsExpander>
+
+                        <fa:FASettingsExpander x:Name="PalmEraserExpander"
+                                               Header="物理尺寸手掌擦除"
+                                               Description="按真实毫米面积识别手掌，大屏抬掌即擦，点击展开可现场快速试擦校准。"
+                                               IsExpanded="True">
+                            <fa:FASettingsExpander.IconSource>
+                                <fa:FAFontIconSource FontFamily="{DynamicResource InkGlideFluentIconsFont}"
+                                                     Glyph="{x:Static icons:FluentIcons.EraserRegular}" />
+                            </fa:FASettingsExpander.IconSource>
+                            <fa:FASettingsExpander.Footer>
+                                <ToggleSwitch x:Name="PalmEraserToggle" IsChecked="True" IsCheckedChanged="OnPalmEraserChanged" />
+                            </fa:FASettingsExpander.Footer>
+                            <fa:FASettingsExpanderItem>
+                                <StackPanel Spacing="10" Margin="0,4">
+                                    <Border x:Name="PalmTestPad"
+                                            Height="68"
+                                            CornerRadius="8"
+                                            Cursor="Hand"
+                                            Background="{DynamicResource SubtleFillColorSecondaryBrush}"
+                                            BorderBrush="{DynamicResource AccentFillColorDefaultBrush}"
+                                            BorderThickness="1"
+                                            PointerPressed="OnPalmTestPadPressed">
+                                        <TextBlock x:Name="PalmCalibrationHint"
+                                                   Text="手掌擦快速体验块：请将手掌轻贴此处（点击采样校准 · 当前阈值 420 mm²）"
+                                                   FontSize="12.5"
+                                                   HorizontalAlignment="Center"
+                                                   VerticalAlignment="Center" />
+                                    </Border>
+                                    <Grid ColumnDefinitions="Auto,*,Auto">
+                                        <TextBlock Text="面积阈值" FontSize="12" VerticalAlignment="Center" Margin="0,0,12,0"
+                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                        <Slider x:Name="PalmThresholdSlider" Grid.Column="1" Minimum="150" Maximum="1200" Value="420"
+                                                ValueChanged="OnPalmThresholdChanged" />
+                                        <TextBlock x:Name="PalmThresholdReadout" Grid.Column="2" Text="420 mm²"
+                                                   MinWidth="66" TextAlignment="Right" VerticalAlignment="Center" FontSize="12" />
+                                    </Grid>
+                                </StackPanel>
+                            </fa:FASettingsExpanderItem>
+                        </fa:FASettingsExpander>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- Step 3 · 批注习惯与主栏形态 -->
+                <ScrollViewer>
+                    <StackPanel Margin="32,12,32,24" Spacing="10">
+                        <TextBlock Text="批注习惯与主栏形态" Theme="{StaticResource TitleTextBlockStyle}" />
+                        <TextBlock Text="贴合课堂使用习惯，自由选用经典条状批注栏或环形悬浮球。"
+                                   Margin="0,0,0,4" TextWrapping="Wrap"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+
+                        <fa:FASettingsExpander Header="桌面主栏形态"
+                                               Description="经典条状栏零迁移成本；环形悬浮球占地极小，支持可视化圆盘编辑器定制槽位。">
+                            <fa:FASettingsExpander.IconSource>
+                                <fa:FAFontIconSource FontFamily="{DynamicResource InkGlideFluentIconsFont}"
+                                                     Glyph="{x:Static icons:FluentIcons.PanelLeftRegular}" />
+                            </fa:FASettingsExpander.IconSource>
+                            <fa:FASettingsExpander.Footer>
+                                <ComboBox x:Name="ToolbarModeCombo" Width="230" SelectedIndex="0" SelectionChanged="OnToolbarModeChanged">
+                                    <ComboBoxItem Content="经典条状悬浮栏（默认）" />
+                                    <ComboBoxItem Content="环形悬浮球" />
+                                </ComboBox>
+                            </fa:FASettingsExpander.Footer>
+                        </fa:FASettingsExpander>
+
+                        <fa:FASettingsExpander x:Name="FoldStyleExpander"
+                                               Header="条状栏收纳外观样式"
+                                               Description="默认高对比清晰胶囊柄防丢失，所有样式均支持屏边向内轻滑唤出。">
+                            <fa:FASettingsExpander.IconSource>
+                                <fa:FAFontIconSource FontFamily="{DynamicResource InkGlideFluentIconsFont}"
+                                                     Glyph="{x:Static icons:FluentIcons.ChevronRightRegular}" />
+                            </fa:FASettingsExpander.IconSource>
+                            <fa:FASettingsExpander.Footer>
+                                <ComboBox x:Name="FoldStyleCombo" Width="230" SelectedIndex="0" SelectionChanged="OnFoldStyleChanged">
+                                    <ComboBoxItem Content="清晰胶囊柄（推荐）" />
+                                    <ComboBoxItem Content="左右双侧贴边手柄" />
+                                    <ComboBoxItem Content="极简隐身贴边" />
+                                </ComboBox>
+                            </fa:FASettingsExpander.Footer>
+                        </fa:FASettingsExpander>
+
+                        <fa:FASettingsExpander Header="PPT 放映展开批注栏自动切入画笔"
+                                               Description="点击展开批注栏后提笔即写，避免仍停在鼠标模式导致误翻页。">
+                            <fa:FASettingsExpander.IconSource>
+                                <fa:FAFontIconSource FontFamily="{DynamicResource InkGlideFluentIconsFont}"
+                                                     Glyph="{x:Static icons:FluentIcons.SlidePlayRegular}" />
+                            </fa:FASettingsExpander.IconSource>
+                            <fa:FASettingsExpander.Footer>
+                                <ToggleSwitch x:Name="AutoEnterPenToggle" IsChecked="True" IsCheckedChanged="OnAutoEnterPenChanged" />
+                            </fa:FASettingsExpander.Footer>
+                        </fa:FASettingsExpander>
+
+                        <fa:FASettingsExpander Header="白板与展台左下角兼顾退出按钮"
+                                               Description="同时保留底栏居中与左下角两处退出入口，方便大屏单手操作。">
+                            <fa:FASettingsExpander.IconSource>
+                                <fa:FAFontIconSource FontFamily="{DynamicResource InkGlideFluentIconsFont}"
+                                                     Glyph="{x:Static icons:FluentIcons.WindowRegular}" />
+                            </fa:FASettingsExpander.IconSource>
+                            <fa:FASettingsExpander.Footer>
+                                <ToggleSwitch x:Name="DualExitToggle" IsChecked="True" IsCheckedChanged="OnDualExitChanged" />
+                            </fa:FASettingsExpander.Footer>
+                        </fa:FASettingsExpander>
+
+                        <fa:FASettingsExpander Header="图形矫正默认「笔尾停顿 350ms 触发」"
+                                               Description="快速圈词画细胞不误变圆圈；矫正后首次撤回先还原原始手绘。">
+                            <fa:FASettingsExpander.IconSource>
+                                <fa:FAFontIconSource FontFamily="{DynamicResource InkGlideFluentIconsFont}"
+                                                     Glyph="{x:Static icons:FluentIcons.ShapesRegular}" />
+                            </fa:FASettingsExpander.IconSource>
+                            <fa:FASettingsExpander.Footer>
+                                <ToggleSwitch x:Name="HoldToSnapToggle" IsChecked="True" IsCheckedChanged="OnHoldToSnapChanged" />
+                            </fa:FASettingsExpander.Footer>
+                        </fa:FASettingsExpander>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- Step 4 · ClassFabric 协同探测 -->
+                <ScrollViewer>
+                    <StackPanel Margin="32,12,32,24" Spacing="10">
+                        <TextBlock Text="ClassFabric 协同联动" Theme="{StaticResource TitleTextBlockStyle}" />
+                        <TextBlock Text="通过本机 Fabric Bus 与 ClassFabric 共享主题语言、课表学科与零闪压层级协调；未安装时完全独立自治运行。"
+                                   Margin="0,0,0,4" TextWrapping="Wrap"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+
+                        <Border x:Name="HostProbeBanner"
+                                CornerRadius="8"
+                                Padding="16,12"
+                                BorderThickness="1"
+                                BorderBrush="{DynamicResource ControlElevationBorderBrush}"
+                                Background="{DynamicResource CardBackgroundFillColorDefaultBrush}">
+                            <StackPanel Orientation="Horizontal" Spacing="12">
+                                <TextBlock x:Name="HostProbeIcon"
+                                           Classes="fluent-icon"
+                                           Text="{x:Static icons:FluentIcons.PlugConnectedRegular}"
+                                           FontSize="20" />
+                                <StackPanel Spacing="2">
+                                    <TextBlock x:Name="HostProbeTitle" Text="正在探测本机 ClassFabric…" FontWeight="SemiBold" />
+                                    <TextBlock x:Name="HostProbeDetail"
+                                               Text="正在检查本地命名管道连接状态。"
+                                               FontSize="12" TextWrapping="Wrap"
+                                               Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <fa:FASettingsExpander Header="启用 Fabric Bus 协同联机"
+                                               Description="始终以只读角色连接，绝不擅自修改您的课表与档案。">
+                            <fa:FASettingsExpander.IconSource>
+                                <fa:FAFontIconSource FontFamily="{DynamicResource InkGlideFluentIconsFont}"
+                                                     Glyph="{x:Static icons:FluentIcons.PlugConnectedRegular}" />
+                            </fa:FASettingsExpander.IconSource>
+                            <fa:FASettingsExpander.Footer>
+                                <ToggleSwitch x:Name="EnableFabricBusToggle" IsChecked="True" IsCheckedChanged="OnEnableFabricBusChanged" />
+                            </fa:FASettingsExpander.Footer>
+                        </fa:FASettingsExpander>
+
+                        <fa:FASettingsExpander Header="自动跟随 ClassFabric 主题与强调色"
+                                               Description="联机时毫秒级同步深浅色与强调色设置。">
+                            <fa:FASettingsExpander.IconSource>
+                                <fa:FAFontIconSource FontFamily="{DynamicResource InkGlideFluentIconsFont}"
+                                                     Glyph="{x:Static icons:FluentIcons.PaintBrushRegular}" />
+                            </fa:FASettingsExpander.IconSource>
+                            <fa:FASettingsExpander.Footer>
+                                <ToggleSwitch x:Name="FollowHostThemeToggle" IsChecked="True" IsCheckedChanged="OnFollowHostThemeChanged" />
+                            </fa:FASettingsExpander.Footer>
+                        </fa:FASettingsExpander>
+
+                        <fa:FASettingsExpander Header="FRandom 点名联动课表学科与宿主语音"
+                                               Description="按当前学科自动切换名册，并直接复用宿主语音引擎播报。">
+                            <fa:FASettingsExpander.IconSource>
+                                <fa:FAFontIconSource FontFamily="{DynamicResource InkGlideFluentIconsFont}"
+                                                     Glyph="{x:Static icons:FluentIcons.PeopleRegular}" />
+                            </fa:FASettingsExpander.IconSource>
+                            <fa:FASettingsExpander.Footer>
+                                <ToggleSwitch x:Name="FollowHostSubjectToggle" IsChecked="True" IsCheckedChanged="OnFollowHostSubjectChanged" />
+                            </fa:FASettingsExpander.Footer>
+                        </fa:FASettingsExpander>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- Step 5 · FRandom 名单迁移与导入（可选） -->
+                <ScrollViewer>
+                    <StackPanel Margin="32,12,32,24" Spacing="12">
+                        <TextBlock Text="FRandom 班级名单导入（可选）" Theme="{StaticResource TitleTextBlockStyle}" />
+                        <TextBlock Text="支持一键只读迁入本机旧版 SecRandom 3.x 或 ICC CE 名单，或直接粘贴学生姓名；也可点击右下角暂时跳过。"
+                                   TextWrapping="Wrap"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+
+                        <Border x:Name="LegacyMigrationCard"
+                                IsVisible="False"
+                                CornerRadius="8"
+                                Padding="16"
+                                BorderThickness="1"
+                                BorderBrush="{DynamicResource ControlElevationBorderBrush}"
+                                Background="{DynamicResource CardBackgroundFillColorDefaultBrush}">
+                            <StackPanel x:Name="LegacyMigrationList" Spacing="8" />
+                        </Border>
+
+                        <fa:FASettingsExpander Header="默认班级名单"
+                                               Description="每行一位同学（也支持「学号,姓名,性别,小组」格式），将自动同步至 rosters/default.txt。"
+                                               IsExpanded="True">
+                            <fa:FASettingsExpander.IconSource>
+                                <fa:FAFontIconSource FontFamily="{DynamicResource InkGlideFluentIconsFont}"
+                                                     Glyph="{x:Static icons:FluentIcons.PeopleRegular}" />
+                            </fa:FASettingsExpander.IconSource>
+                            <fa:FASettingsExpanderItem>
+                                <TextBox x:Name="RosterInputBox"
+                                         AcceptsReturn="True"
+                                         Height="164"
+                                         PlaceholderText="在此粘贴班级名单（如：林悦、陈晨、周明远…），留空将使用内置示范名单。"
+                                         TextChanged="OnRosterTextChanged" />
+                            </fa:FASettingsExpanderItem>
+                        </fa:FASettingsExpander>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- Step 6 · 一切准备就绪 -->
+                <ScrollViewer>
+                    <StackPanel Margin="32,12,32,24" Spacing="12">
+                        <TextBlock Text="一切准备就绪" Theme="{StaticResource TitleTextBlockStyle}" />
+                        <TextBlock Text="核对桌面快捷方式与自启偏好，点击下方按钮立即开始使用 InkGlide。"
+                                   TextWrapping="Wrap"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+
+                        <Border Padding="16"
+                                CornerRadius="8"
+                                BorderThickness="1"
+                                BorderBrush="{DynamicResource ControlElevationBorderBrush}"
+                                Background="{DynamicResource CardBackgroundFillColorDefaultBrush}">
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="已就绪配置摘要" FontWeight="SemiBold" />
+                                <TextBlock x:Name="FinishSummaryText"
+                                           FontSize="12.5"
+                                           LineHeight="20"
+                                           TextWrapping="Wrap"
+                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                        </Border>
+
+                        <fa:FASettingsExpander Header="开机与 ClassFabric 联动自启"
+                                               Description="开机后自动静默收纳在桌面边缘或由 ClassFabric 联机拉起。">
+                            <fa:FASettingsExpander.IconSource>
+                                <fa:FAFontIconSource FontFamily="{DynamicResource InkGlideFluentIconsFont}"
+                                                     Glyph="{x:Static icons:FluentIcons.PowerRegular}" />
+                            </fa:FASettingsExpander.IconSource>
+                            <fa:FASettingsExpander.Footer>
+                                <ToggleSwitch x:Name="AutoStartToggle" IsChecked="True" />
+                            </fa:FASettingsExpander.Footer>
+                        </fa:FASettingsExpander>
+
+                        <fa:FASettingsExpander Header="桌面快捷方式"
+                                               Description="按需勾选创建，视频展台快捷方式支持一步直达展台。"
+                                               IsExpanded="True">
+                            <fa:FASettingsExpander.IconSource>
+                                <fa:FAFontIconSource FontFamily="{DynamicResource InkGlideFluentIconsFont}"
+                                                     Glyph="{x:Static icons:FluentIcons.AppsRegular}" />
+                            </fa:FASettingsExpander.IconSource>
+                            <fa:FASettingsExpanderItem>
+                                <WrapPanel Orientation="Horizontal" Margin="0,2">
+                                    <CheckBox x:Name="ShortcutMainCheck" Content="InkGlide 主图标" IsChecked="True" Margin="0,0,18,6" />
+                                    <CheckBox x:Name="ShortcutBoothCheck" Content="InkGlide 视频展台 (--booth)" IsChecked="True" Margin="0,0,18,6" />
+                                    <CheckBox x:Name="ShortcutWhiteboardCheck" Content="InkGlide 自由白板 (--whiteboard)" IsChecked="False" Margin="0,0,18,6" />
+                                    <CheckBox x:Name="ShortcutRollCallCheck" Content="InkGlide 随机点名 (--rollcall-only)" IsChecked="False" Margin="0,0,18,6" />
+                                </WrapPanel>
+                            </fa:FASettingsExpanderItem>
+                        </fa:FASettingsExpander>
+                    </StackPanel>
+                </ScrollViewer>
+            </Carousel>
+
+            <!-- 场景预设速选浮层（仅从欢迎页点击「一键套用场景预设」时弹出，不破坏欢迎页极简画风） -->
+            <Border x:Name="PresetOverlay"
+                    IsVisible="False"
+                    Background="#77000000"
+                    Padding="36">
+                <Border CornerRadius="14"
+                        Padding="24"
+                        MaxWidth="680"
+                        VerticalAlignment="Center"
+                        HorizontalAlignment="Center"
+                        Background="{DynamicResource SolidBackgroundFillColorBaseBrush}"
+                        BorderBrush="{DynamicResource ControlElevationBorderBrush}"
+                        BorderThickness="1"
+                        BoxShadow="0 16 40 0 #55000000">
+                    <StackPanel Spacing="14">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <StackPanel Spacing="2">
+                                <TextBlock Text="一键套用场景预设" FontSize="19" FontWeight="SemiBold" />
+                                <TextBlock Text="选中后完成开源许可确认即可直达就绪页，随时可在设置中微调。"
+                                           FontSize="12.5"
+                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                            <Button Grid.Column="1" Content="返回" Click="OnClosePresetOverlayClick" />
+                        </Grid>
+                        <StackPanel x:Name="PresetCardsContainer" Spacing="8" />
+                    </StackPanel>
+                </Border>
+            </Border>
+        </Grid>
+
+        <!-- 非欢迎页才显示分隔线，保持欢迎页整窗连贯一体 -->
+        <Separator x:Name="FooterSeparator" Grid.Row="3" IsVisible="False" />
+
+        <!-- 底部操作栏 -->
+        <Grid Grid.Row="4" Margin="24,14" ColumnDefinitions="Auto,*,Auto">
+            <!-- 左下：欢迎页显示地球+语言选择，其余页显示状态提示 -->
+            <Grid Grid.Column="0" VerticalAlignment="Center">
+                <StackPanel x:Name="WelcomeLanguageBar" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <TextBlock Classes="fluent-icon"
+                               Text="{x:Static icons:FluentIcons.GlobeRegular}"
+                               FontSize="18"
+                               VerticalAlignment="Center"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                    <ComboBox Width="150" SelectedIndex="0">
+                        <ComboBoxItem Content="简体中文" />
+                    </ComboBox>
+                </StackPanel>
+                <TextBlock x:Name="StatusMessageText"
+                           IsVisible="False"
+                           FontSize="12.5"
+                           TextWrapping="Wrap"
+                           VerticalAlignment="Center"
+                           Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+            </Grid>
+
+            <!-- 右下：欢迎页专属双操作按钮 -->
+            <StackPanel x:Name="WelcomeActionsBar"
+                        Grid.Column="2"
+                        Orientation="Horizontal"
+                        Spacing="12"
+                        VerticalAlignment="Center">
+                <Button Content="一键套用场景预设"
+                        MinHeight="40"
+                        Padding="18,0"
+                        CornerRadius="10"
+                        Click="OnOpenPresetOverlayClick" />
+                <Button Classes="accent"
+                        Content="开始配置"
+                        MinWidth="148"
+                        MinHeight="40"
+                        Padding="28,0"
+                        FontSize="15"
+                        CornerRadius="10"
+                        Click="OnStartCustomClick" />
+            </StackPanel>
+
+            <!-- 右下：配置步骤导航按钮 -->
+            <StackPanel x:Name="StepActionsBar"
+                        Grid.Column="2"
+                        Orientation="Horizontal"
+                        Spacing="8"
+                        VerticalAlignment="Center"
+                        IsVisible="False">
+                <Button x:Name="BackButton"
+                        Content="上一步"
+                        MinWidth="96"
+                        MinHeight="36"
+                        CornerRadius="8"
+                        Click="OnBackClick" />
+                <Button x:Name="SkipButton"
+                        Content="暂时跳过"
+                        MinWidth="96"
+                        MinHeight="36"
+                        CornerRadius="8"
+                        IsVisible="False"
+                        Click="OnSkipClick" />
+                <Button x:Name="NextButton"
+                        Classes="accent"
+                        Content="下一步"
+                        MinWidth="112"
+                        MinHeight="36"
+                        CornerRadius="8"
+                        Click="OnNextClick" />
+            </StackPanel>
+        </Grid>
+    </Grid>
+</faWindowing:FAAppWindow>

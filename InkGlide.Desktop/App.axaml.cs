@@ -1,0 +1,1379 @@
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Text.Json;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Markup.Xaml;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
+using Avalonia.Styling;
+using Avalonia.Threading;
+using ClassIsland.Suite.Protocol.Models;
+using ClassIsland.Suite.Ui;
+using ClassIsland.Suite.Ui.Icons;
+using FluentAvalonia.Styling;
+using InkGlide.Core.Cli;
+using InkGlide.Core.Localization;
+using InkGlide.Core.Models;
+using InkGlide.Core.Paths;
+using InkGlide.Core.Services;
+using InkGlide.Core.Suite;
+using InkGlide.Desktop.Controls;
+using InkGlide.Desktop.Services;
+using InkGlide.Desktop.Views;
+using InkGlide.FRandom.Models;
+using InkGlide.FRandom.Services;
+using InkGlide.Ink.Engine;
+using InkGlide.Ink.Export;
+using InkGlide.Ink.Models;
+using InkGlide.Ink.Performance;
+using InkGlide.Ink.Serialization;
+using InkGlide.Platforms.Windows;
+using InkGlide.Ppt;
+using InkGlide.Ppt.Models;
+using Microsoft.Extensions.Logging;
+
+namespace InkGlide.Desktop;
+
+public sealed partial class App : Application
+{
+    public static App CurrentApp => (App)Current!;
+
+    public InkGlidePathResolver Paths { get; private set; } = null!;
+    public InkGlideSettingsService SettingsService { get; private set; } = null!;
+    public InkGlideLocalizationService LocalizationService { get; private set; } = null!;
+    public InkGlideDiagnosticsService DiagnosticsService { get; private set; } = null!;
+    public InkGlideFabricBusService FabricBus { get; private set; } = null!;
+    public ZeroFlashZOrderManager ZOrderManager { get; private set; } = null!;
+    public InkGlideWindowCoordinator WindowCoordinator { get; private set; } = null!;
+    public InkGlideNotificationService Notifications { get; private set; } = null!;
+    public PerformanceTelemetryService PerformanceTelemetry { get; private set; } = null!;
+    public FRandomStoreService FRandomStore { get; private set; } = null!;
+    public FRandomSecurityService FRandomSecurity { get; private set; } = null!;
+    public FRandomSpeechService FRandomSpeech { get; private set; } = null!;
+    public FRandomCoordinatorService FRandomCoordinator { get; private set; } = null!;
+    public PptLinkCoordinator PptCoordinator { get; private set; } = null!;
+    public DrawpadBlockerService DrawpadBlocker { get; private set; } = null!;
+    public GlobalHotkeyService GlobalHotkeys { get; private set; } = null!;
+    public ILoggerFactory LoggerFactory { get; private set; } = null!;
+
+    public InkDocumentSession DesktopAnnotationSession => EnsureAnnotationWindow().Session;
+
+    private IClassicDesktopStyleApplicationLifetime? _desktop;
+    private AnnotationCanvasWindow? _annotationWindow;
+    private FloatingToolbarWindow? _toolbarWindow;
+    private WhiteboardWindow? _whiteboardWindow;
+    private PptControlsOverlayWindow? _pptControlsWindow;
+    private SettingsWindow? _settingsWindow;
+    private FirstRunOobeWindow? _oobeWindow;
+    private FRandomMainWindow? _frandomMainWindow;
+    private FRandomResultOverlayWindow? _frandomResultOverlay;
+    private FRandomMiniFloatWindow? _frandomMiniFloat;
+    private TrayIcon? _trayIcon;
+    private bool _preserveRecoveryOnExit;
+
+    public override void Initialize()
+    {
+        AvaloniaXamlLoader.Load(this);
+        Resources["InkGlideFluentIconsFont"] = SuiteUiResources.FluentIconsFontFamily;
+    }
+
+    public override void OnFrameworkInitializationCompleted()
+    {
+        if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+        {
+            _desktop = desktop;
+            desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            desktop.Exit += OnDesktopExit;
+
+            InitializeRuntimeServices();
+            InitializeTrayIcon();
+
+            if (Program.SingleInstanceService is not null)
+            {
+                Program.SingleInstanceService.SecondaryLaunchReceived += options =>
+                    Dispatcher.UIThread.Post(() => HandleLaunchOptions(options, isInitialStartup: false));
+            }
+
+            HandleLaunchOptions(Program.InitialLaunchOptions, isInitialStartup: true);
+        }
+
+        base.OnFrameworkInitializationCompleted();
+    }
+
+    private void InitializeRuntimeServices()
+    {
+        var launch = Program.InitialLaunchOptions;
+        Paths = new InkGlidePathResolver(
+            customDataDir: launch.DataDirectoryOverride,
+            forcePortable: launch.Portable);
+        Paths.EnsureDirectories();
+
+        SettingsService = new InkGlideSettingsService(Paths);
+        SettingsService.LoadAsync().GetAwaiter().GetResult();
+
+        LoggerFactory = Microsoft.Extensions.Logging.LoggerFactory.Create(builder =>
+        {
+            builder.SetMinimumLevel(LogLevel.Debug);
+            builder.AddProvider(new InkGlideFileLoggerProvider(
+                Paths.LogsDirectory,
+                () => SettingsService.Current.LogsMinLevel));
+        });
+
+        DiagnosticsService = new InkGlideDiagnosticsService(Paths);
+        DiagnosticsService.PruneExpiredLogs(SettingsService.Current.LogsRetentionDays);
+        DiagnosticsService.InitializeSentry(SettingsService.Current.TelemetrySentryEnabled);
+        InkExportService.PruneExpiredAutoSaves(SettingsService.Current.BoardsRootDir, SettingsService.Current.AutoSaveRetentionDays);
+
+        LocalizationService = new InkGlideLocalizationService();
+        LocalizationService.ApplyLanguage(SettingsService.Current.LanguageCode);
+
+        PerformanceTelemetry = new PerformanceTelemetryService();
+        var hz = Win32WindowHelper.GetPrimaryDisplayRefreshRateHz();
+        var backendDesc = SettingsService.Current.PerformanceRenderBackend switch
+        {
+            RenderBackendPreference.ForceGpu => "Direct3D / ANGLE 硬件加速（强制 GPU）",
+            RenderBackendPreference.SoftwareCompat => "Skia 软件光栅（老核显兼容回退）",
+            _ => "Direct3D / ANGLE 硬件加速（自动）"
+        };
+        PerformanceTelemetry.UpdateHardwareBaseline(hz, backendDesc);
+
+        FabricBus = new InkGlideFabricBusService(
+            Paths,
+            SettingsService,
+            LoggerFactory.CreateLogger<InkGlideFabricBusService>(),
+            hasUIAccess: false);
+
+        ZOrderManager = new ZeroFlashZOrderManager(
+            FabricBus,
+            LoggerFactory.CreateLogger<ZeroFlashZOrderManager>());
+
+        Notifications = new InkGlideNotificationService(SettingsService, FabricBus);
+
+        WindowCoordinator = new InkGlideWindowCoordinator(
+            getAnnotationWindow: () => _annotationWindow,
+            getToolbarWindow: () => _toolbarWindow,
+            getWhiteboardWindow: () => _whiteboardWindow,
+            getPptControlsWindow: () => _pptControlsWindow,
+            getSettingsWindow: () => _settingsWindow,
+            getFRandomMainWindow: () => _frandomMainWindow,
+            getFRandomMiniFloat: () => _frandomMiniFloat,
+            getFRandomResultOverlay: () => _frandomResultOverlay,
+            getNotificationToastHwnd: () => Notifications.ActiveToastHwnd);
+
+        FRandomStore = new FRandomStoreService(Paths, SettingsService);
+        FRandomStore.LoadAllAsync().GetAwaiter().GetResult();
+        FRandomSecurity = new FRandomSecurityService(Paths, SettingsService, FabricBus);
+        FRandomSpeech = new FRandomSpeechService(SettingsService, FabricBus);
+        FRandomCoordinator = new FRandomCoordinatorService(SettingsService, FabricBus, FRandomStore, FRandomSpeech);
+
+        // 三级零插件 PPT/WPS 协调器：联机时优先通过 Fabric Bus 复用宿主前台窗口探测，离线自动退回本地 Win32
+        PptCoordinator = new PptLinkCoordinator(
+            () => SettingsService.Current,
+            TryQueryHostForegroundEvidence);
+        PptCoordinator.SlideshowEntered += OnPptSlideshowEntered;
+        PptCoordinator.SlideshowExited += OnPptSlideshowExited;
+        PptCoordinator.SlideChanged += OnPptSlideChanged;
+        PptCoordinator.StateUpdated += OnPptStateUpdated;
+
+        DrawpadBlocker = new DrawpadBlockerService(LoggerFactory.CreateLogger<DrawpadBlockerService>());
+        DrawpadBlocker.Configure(
+            SettingsService.Current.DrawpadBlockerEnabled,
+            SettingsService.Current.DrawpadBlockerTargets);
+
+        GlobalHotkeys = new GlobalHotkeyService();
+        GlobalHotkeys.HotkeyTriggered += actionId => Dispatcher.UIThread.Post(() => HandleGlobalHotkey(actionId));
+
+        FabricBus.HostSynchronized += OnHostSynchronized;
+        FabricBus.HostAppearanceChanged += OnHostAppearanceChanged;
+        FabricBus.LessonsStateChanged += OnHostLessonsChanged;
+        FabricBus.ActionRequested += OnHostActionRequestedAsync;
+        FabricBus.PrepareLifecycleRequested += OnHostLifecyclePrepareAsync;
+        SettingsService.SettingsChanged += OnSettingsChanged;
+
+        ApplyAppearanceFromSettings(SettingsService.Current);
+        _ = Task.Run(() => FabricBus.InitializeAndStartAsync());
+        if (launch.Target != InkGlideLaunchTarget.RollCallOnly)
+        {
+            PptCoordinator.Start();
+        }
+    }
+
+    private PptForegroundWindowEvidence? TryQueryHostForegroundEvidence()
+    {
+        if (!FabricBus.IsConnected) return null;
+        try
+        {
+            var snap = FabricBus.GetForegroundWindowAsync().WaitAsync(TimeSpan.FromMilliseconds(180)).GetAwaiter().GetResult();
+            if (snap is null || snap.Hwnd == 0) return null;
+            var procName = string.Empty;
+            if (snap.ProcessId > 0)
+            {
+                try
+                {
+                    using var p = Process.GetProcessById(snap.ProcessId);
+                    procName = p.ProcessName;
+                }
+                catch
+                {
+                    // 忽略无权访问的进程名查询。
+                }
+            }
+            return new PptForegroundWindowEvidence(
+                new nint(snap.Hwnd),
+                procName,
+                snap.ClassName ?? string.Empty,
+                snap.Title ?? string.Empty,
+                snap.IsMaximized || string.Equals(snap.ClassName, "screenClass", StringComparison.OrdinalIgnoreCase));
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private void HandleLaunchOptions(InkGlideLaunchOptions options, bool isInitialStartup)
+    {
+        if (options.Target == InkGlideLaunchTarget.SuiteBootstrap)
+        {
+            EnsureAnnotationWindow();
+            EnsureToolbarWindow(startFolded: true);
+            return;
+        }
+
+        if (SettingsService.Current.FRandomStandaloneFloatWindow)
+        {
+            SyncStandaloneFRandomFloat(SettingsService.Current);
+        }
+
+        if (options.Target == InkGlideLaunchTarget.RollCallOnly)
+        {
+            ShowFRandomWindow("rollcall");
+            return;
+        }
+
+        if (options.Target == InkGlideLaunchTarget.QuickPick)
+        {
+            _ = TriggerQuickPickAsync(options.QuickPickCount);
+            return;
+        }
+
+        if (options.ForceOobe || (isInitialStartup && !SettingsService.Current.OobeCompleted))
+        {
+            ShowOobeWindow();
+            return;
+        }
+
+        switch (options.Target)
+        {
+            case InkGlideLaunchTarget.OpenSettings:
+                EnsureAnnotationWindow();
+                EnsureToolbarWindow(startFolded: SettingsService.Current.StartupState != StartupVisualState.Expanded);
+                ShowSettingsWindow(options.SettingsPageId);
+                break;
+
+            case InkGlideLaunchTarget.Whiteboard:
+                EnsureAnnotationWindow();
+                EnsureToolbarWindow(startFolded: true);
+                OpenWhiteboard();
+                break;
+
+            case InkGlideLaunchTarget.Booth:
+                EnsureAnnotationWindow();
+                EnsureToolbarWindow(startFolded: true);
+                OpenVideoBooth();
+                break;
+
+            case InkGlideLaunchTarget.OpenFile when !string.IsNullOrWhiteSpace(options.OpenFilePath):
+                EnsureAnnotationWindow();
+                EnsureToolbarWindow(startFolded: true);
+                OpenWhiteboard(options.OpenFilePath);
+                break;
+
+            case InkGlideLaunchTarget.RestoreSession when !string.IsNullOrWhiteSpace(options.RestoreSessionPath):
+                EnsureAnnotationWindow();
+                EnsureToolbarWindow(startFolded: false);
+                RestoreSessionFromFile(options.RestoreSessionPath);
+                break;
+
+            default:
+                EnsureAnnotationWindow();
+                EnsureToolbarWindow(startFolded: isInitialStartup && SettingsService.Current.StartupState == StartupVisualState.Folded);
+                if (isInitialStartup)
+                {
+                    CheckCrashRecoveryBanner();
+                }
+                break;
+        }
+    }
+
+    private AnnotationCanvasWindow EnsureAnnotationWindow()
+    {
+        if (_annotationWindow is null)
+        {
+            _annotationWindow = new AnnotationCanvasWindow();
+            _annotationWindow.DrawingStarted += () => _toolbarWindow?.HandleAutoCollapseTrigger(isDrawing: true, isErasing: false);
+            _annotationWindow.ErasingStarted += () => _toolbarWindow?.HandleAutoCollapseTrigger(isDrawing: false, isErasing: true);
+            _annotationWindow.ToolAutoSwitched += _ => _toolbarWindow?.RefreshActiveToolVisuals();
+            _annotationWindow.ShowZeroFlash();
+        }
+        return _annotationWindow;
+    }
+
+    public void SwitchDesktopTool(CanvasWorkTool tool)
+    {
+        var canvas = EnsureAnnotationWindow();
+        canvas.SetTool(tool);
+        EnsureToolbarAboveAnnotationCanvas();
+        _toolbarWindow?.RefreshActiveToolVisuals();
+        _ = FabricBus.ReportRuntimeStatesAsync(mode: tool == CanvasWorkTool.Select ? "Mouse" : "Annotating");
+    }
+
+    // 透明批注层在 WM_NCHITTEST 中始终对悬浮栏、二级面板、PPT 控件与通知卡片放行，防止任何 Z-Order 竞态下在控件上落笔。
+    public bool ShouldAnnotationCanvasPassThroughAtScreenPx(int xPx, int yPx)
+    {
+        if (_toolbarWindow is { IsVisible: true } && _toolbarWindow.IsScreenPointInsideInteractiveArea(xPx, yPx))
+        {
+            return true;
+        }
+
+        if (IsPointInsideWindowHwnd(_toolbarWindow?.ActiveFlyoutHwnd ?? nint.Zero, xPx, yPx) ||
+            IsPointInsideWindowHwnd(Notifications?.ActiveToastHwnd ?? nint.Zero, xPx, yPx) ||
+            IsPointInsideVisibleWindow(_pptControlsWindow, xPx, yPx) ||
+            IsPointInsideVisibleWindow(_frandomMiniFloat, xPx, yPx) ||
+            IsPointInsideVisibleWindow(_frandomResultOverlay, xPx, yPx) ||
+            IsPointInsideVisibleWindow(_frandomMainWindow, xPx, yPx) ||
+            IsPointInsideVisibleWindow(_settingsWindow, xPx, yPx))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsPointInsideVisibleWindow(Window? window, int xPx, int yPx)
+    {
+        if (window is not { IsVisible: true }) return false;
+        var hwnd = window.TryGetPlatformHandle()?.Handle ?? nint.Zero;
+        return IsPointInsideWindowHwnd(hwnd, xPx, yPx);
+    }
+
+    private static bool IsPointInsideWindowHwnd(nint hwnd, int xPx, int yPx)
+    {
+        if (hwnd == nint.Zero || !Win32WindowHelper.IsWindowVisible(hwnd)) return false;
+        if (!Win32WindowHelper.GetWindowRect(hwnd, out var r)) return false;
+        return xPx >= r.Left && xPx <= r.Right && yPx >= r.Top && yPx <= r.Bottom;
+    }
+
+    public void EnsureToolbarAboveAnnotationCanvas()
+    {
+        WindowCoordinator?.RestackAll();
+    }
+
+    public bool IsScreenFrozen => _annotationWindow?.IsScreenFrozen ?? false;
+
+    public void UndoDesktopAnnotation()
+    {
+        var canvas = EnsureAnnotationWindow();
+        canvas.Session.Undo(SettingsService.Current.TwoStageUndoForSnapped);
+        canvas.RequestImmediateRepaint();
+    }
+
+    public void RedoDesktopAnnotation()
+    {
+        var canvas = EnsureAnnotationWindow();
+        canvas.Session.Redo();
+        canvas.RequestImmediateRepaint();
+    }
+
+    public void ClearDesktopAnnotation()
+    {
+        var canvas = EnsureAnnotationWindow();
+        canvas.Session.ClearCurrentPage(SettingsService.Current.ClearKeepsInsertedImages);
+        canvas.RequestImmediateRepaint();
+    }
+
+    public void SaveDesktopAnnotationUInk()
+    {
+        var canvas = EnsureAnnotationWindow();
+        var dir = SettingsService.Current.BoardsRootDir;
+        if (string.IsNullOrWhiteSpace(dir)) dir = Paths.DefaultBoardsDirectory;
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, $"Annotation_{DateTime.Now:yyyyMMdd_HHmmss}.uink");
+        canvas.Session.SaveToUInk(path);
+        canvas.ShowStatusBanner($"已保存批注板书：{Path.GetFileName(path)}");
+    }
+
+    public void ExportDesktopAnnotationPng()
+    {
+        var canvas = EnsureAnnotationWindow();
+        var dir = SettingsService.Current.BoardsRootDir;
+        if (string.IsNullOrWhiteSpace(dir)) dir = Paths.DefaultBoardsDirectory;
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, $"Annotation_{DateTime.Now:yyyyMMdd_HHmmss}.png");
+        InkExportService.ExportCurrentPagePng(path, canvas.Session, SettingsService.Current, drawOpaqueBackground: false);
+        canvas.ShowStatusBanner($"已导出透明批注图：{Path.GetFileName(path)}");
+    }
+
+    public void OpenWhiteboard(string? uinkFilePath = null)
+    {
+        EnsureWhiteboardWindow();
+        WindowCoordinator.EnterFullscreenBoardScene();
+
+        if (!string.IsNullOrWhiteSpace(uinkFilePath) && File.Exists(uinkFilePath))
+        {
+            _whiteboardWindow!.OpenUInkFile(uinkFilePath);
+        }
+
+        _whiteboardWindow!.ShowZeroFlash(startInBoothMode: false);
+    }
+
+    public void SendDesktopSelectionToWhiteboard()
+    {
+        var canvas = EnsureAnnotationWindow();
+        var page = canvas.Session.CurrentPage;
+        var strokes = page.Strokes.Where(s => s.IsSelected).ToList();
+        var shapes = page.Shapes.Where(s => s.IsSelected).ToList();
+        var images = page.Images.Where(i => i.IsSelected).ToList();
+        if (strokes.Count == 0 && shapes.Count == 0 && images.Count == 0) return;
+
+        OpenWhiteboard();
+        _whiteboardWindow?.ImportElementsToNewPage(strokes, shapes, images);
+    }
+
+    public void OpenVideoBooth()
+    {
+        EnsureWhiteboardWindow();
+        WindowCoordinator.EnterFullscreenBoardScene();
+        _whiteboardWindow!.ShowZeroFlash(startInBoothMode: true);
+    }
+
+    public void ToggleVideoBooth()
+    {
+        if (_whiteboardWindow is { IsVisible: true, IsBoothMode: true })
+        {
+            _whiteboardWindow.ExitToDesktop();
+        }
+        else
+        {
+            OpenVideoBooth();
+        }
+    }
+
+    private void EnsureWhiteboardWindow()
+    {
+        if (_whiteboardWindow is null)
+        {
+            _whiteboardWindow = new WhiteboardWindow();
+            _whiteboardWindow.ExitedToDesktop += () =>
+            {
+                WindowCoordinator.ExitFullscreenBoardScene();
+                if (_toolbarWindow is null)
+                {
+                    EnsureToolbarWindow(startFolded: false);
+                }
+            };
+        }
+    }
+
+    public void ToggleScreenFreeze()
+    {
+        var canvas = EnsureAnnotationWindow();
+        if (canvas.IsScreenFrozen)
+        {
+            canvas.ExitScreenFreeze();
+            _toolbarWindow?.RefreshActiveToolVisuals();
+            return;
+        }
+
+        var exclude = CollectOwnWindowHandles();
+        var frame = MagnificationCaptureHelper.CapturePrimaryScreen(exclude);
+        canvas.EnterScreenFreeze(frame);
+        _toolbarWindow?.RefreshActiveToolVisuals();
+    }
+
+    public void StartScreenCapture()
+    {
+        var exclude = CollectOwnWindowHandles();
+        var frame = MagnificationCaptureHelper.CapturePrimaryScreen(exclude);
+        var captureWin = new ScreenRegionCaptureWindow(frame);
+        captureWin.InsertToWhiteboardRequested += (png, w, h) =>
+        {
+            OpenWhiteboard();
+            _whiteboardWindow?.InsertCapturedImage(png, w, h);
+        };
+        captureWin.Show();
+        captureWin.Activate();
+    }
+
+    private IReadOnlyList<nint> CollectOwnWindowHandles()
+    {
+        var handles = new List<nint>();
+        Window?[] candidates =
+        [
+            _annotationWindow, _toolbarWindow, _whiteboardWindow,
+            _pptControlsWindow, _frandomMainWindow, _frandomResultOverlay, _frandomMiniFloat
+        ];
+        foreach (var w in candidates)
+        {
+            if (w is { IsVisible: true })
+            {
+                var h = w.TryGetPlatformHandle()?.Handle ?? nint.Zero;
+                if (h != nint.Zero) handles.Add(h);
+            }
+        }
+        return handles;
+    }
+
+    private void OnPptSlideshowEntered(PptSlideshowState state)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            var canvas = EnsureAnnotationWindow();
+            if (SettingsService.Current.PptSaveInkPerSlide)
+            {
+                canvas.Session.SwitchOrCreateSlidePage(state.CurrentPosition, state.SlideId);
+            }
+
+            _pptControlsWindow ??= CreatePptControlsOverlay();
+            _pptControlsWindow.UpdateSlideshowState(state);
+            _toolbarWindow?.SetPptSlideshowActive(true);
+
+            _ = FabricBus.EmitEventAsync(InkGlideCapabilitiesCatalog.EventPptEntered);
+            _ = FabricBus.ReportRuntimeStatesAsync(pptSlideshowActive: true);
+        });
+    }
+
+    private void OnPptSlideChanged(PptSlideshowState state)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            var canvas = EnsureAnnotationWindow();
+            if (SettingsService.Current.PptSaveInkPerSlide)
+            {
+                canvas.Session.SwitchOrCreateSlidePage(state.CurrentPosition, state.SlideId);
+            }
+            _pptControlsWindow?.UpdateSlideshowState(state);
+        });
+    }
+
+    private void OnPptStateUpdated(PptSlideshowState state)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (state.IsActive)
+            {
+                _pptControlsWindow?.UpdateSlideshowState(state);
+            }
+        });
+    }
+
+    private void OnPptSlideshowExited(PptSlideshowState ended)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            _pptControlsWindow?.HideSlideshowControls();
+            _toolbarWindow?.SetPptSlideshowActive(false);
+
+            var canvas = EnsureAnnotationWindow();
+            var endAction = SettingsService.Current.PptOnSlideshowEndInkAction;
+            if (endAction == PptEndInkAction.AutoSaveUInk && canvas.Session.Pages.Any(p => p.HasAnyContent))
+            {
+                SaveDesktopAnnotationUInk();
+                canvas.Session.ClearCurrentPage(keepImages: false);
+            }
+            else if (endAction == PptEndInkAction.ClearSilently)
+            {
+                canvas.Session.ClearCurrentPage(keepImages: false);
+            }
+
+            SwitchDesktopTool(CanvasWorkTool.Select);
+            _ = FabricBus.EmitEventAsync(InkGlideCapabilitiesCatalog.EventPptExited);
+            _ = FabricBus.ReportRuntimeStatesAsync(mode: "Mouse", pptSlideshowActive: false);
+        });
+    }
+
+    private PptControlsOverlayWindow CreatePptControlsOverlay()
+    {
+        var win = new PptControlsOverlayWindow();
+        win.PrevSlideRequested += () => PptCoordinator.RequestPreviousSlide();
+        win.NextSlideRequested += () => PptCoordinator.RequestNextSlide();
+        win.GoToSlideRequested += page => PptCoordinator.RequestGoToSlide(page);
+        win.EndSlideshowRequested += () => PptCoordinator.RequestEndSlideshow();
+        return win;
+    }
+
+    private void CheckCrashRecoveryBanner()
+    {
+        if (!SettingsService.Current.CrashRecoveryEnabled) return;
+        var recoveryFile = Path.Combine(Paths.RecoveryDirectory, "recovery-session.uink");
+        if (!File.Exists(recoveryFile)) return;
+
+        // 校验恢复文件确实包含有效笔迹或元素；空文件或损坏残留直接静默清理，避免每次正常启动误弹打扰
+        var hasValidContent = false;
+        try
+        {
+            var info = new FileInfo(recoveryFile);
+            if (info.Length >= 16)
+            {
+                var pages = UInkV11Codec.LoadDocument(recoveryFile);
+                hasValidContent = pages.Any(p => p.HasAnyContent);
+            }
+        }
+        catch
+        {
+            hasValidContent = false;
+        }
+
+        if (!hasValidContent)
+        {
+            TryDeleteFileQuietly(recoveryFile);
+            return;
+        }
+
+        Notifications.ShowInteractiveCard(
+            title: "检测到上次意外中断的未保存板书",
+            message: "是否将上次中断前的批注板书无损恢复到画布？",
+            severity: InkGlideNotificationSeverity.Recovery,
+            primaryActionText: "立即恢复",
+            primaryAction: () => RestoreSessionFromFile(recoveryFile),
+            secondaryActionText: "丢弃",
+            secondaryAction: () => TryDeleteFileQuietly(recoveryFile),
+            onDismissed: () => TryDeleteFileQuietly(recoveryFile),
+            sticky: true);
+    }
+
+    private void RestoreSessionFromFile(string recoveryFile)
+    {
+        if (!File.Exists(recoveryFile)) return;
+        try
+        {
+            var canvas = EnsureAnnotationWindow();
+            canvas.Session.LoadFromUInk(recoveryFile);
+            TryDeleteFileQuietly(recoveryFile);
+            _ = Notifications.NotifyAsync("板书已恢复", "已无损还原上次意外中断的课堂板书", InkGlideNotificationSeverity.Success);
+        }
+        catch
+        {
+            TryDeleteFileQuietly(recoveryFile);
+        }
+    }
+
+    private static void TryDeleteFileQuietly(string filePath)
+    {
+        try
+        {
+            if (File.Exists(filePath))
+            {
+                File.Delete(filePath);
+            }
+        }
+        catch
+        {
+            // 忽略文件被占用的清理异常。
+        }
+    }
+
+    private void RegisterHotkeysForToolbarWindow()
+    {
+        var hwnd = _toolbarWindow?.TryGetPlatformHandle()?.Handle ?? nint.Zero;
+        if (hwnd == nint.Zero) return;
+
+        var s = SettingsService.Current;
+        GlobalHotkeys.AttachWindow(hwnd);
+        GlobalHotkeys.ApplyBindings(s.HotkeysGlobalEnabled, new Dictionary<string, string>
+        {
+            ["toggleAnnotation"] = s.HotkeyToggleAnnotation,
+            ["openWhiteboard"] = s.HotkeyOpenWhiteboard,
+            ["openBooth"] = s.HotkeyOpenBooth,
+            ["frandomQuickPick"] = s.HotkeyFRandomQuickPick,
+            ["freezeScreen"] = s.HotkeyFreezeScreen,
+            ["captureScreenshot"] = s.HotkeyCaptureScreenshot
+        });
+    }
+
+    private void HandleGlobalHotkey(string actionId)
+    {
+        switch (actionId)
+        {
+            case "toggleAnnotation":
+                var cur = DesktopAnnotationSession.ActiveTool;
+                SwitchDesktopTool(cur == CanvasWorkTool.Select ? CanvasWorkTool.Pen : CanvasWorkTool.Select);
+                break;
+            case "openWhiteboard":
+                OpenWhiteboard();
+                break;
+            case "openBooth":
+                OpenVideoBooth();
+                break;
+            case "frandomQuickPick":
+                _ = TriggerQuickPickAsync(1);
+                break;
+            case "freezeScreen":
+                ToggleScreenFreeze();
+                break;
+            case "captureScreenshot":
+                StartScreenCapture();
+                break;
+        }
+    }
+
+    public void ShowOobeWindow()
+    {
+        if (_oobeWindow is { IsVisible: true })
+        {
+            _oobeWindow.Activate();
+            return;
+        }
+
+        _oobeWindow = new FirstRunOobeWindow();
+        _oobeWindow.Completed += () =>
+        {
+            _oobeWindow = null;
+            _ = FRandomStore.SyncDefaultRosterFromPlainTextAsync();
+            EnsureAnnotationWindow();
+            EnsureToolbarWindow(startFolded: false);
+        };
+        _oobeWindow.Show();
+        _oobeWindow.Activate();
+    }
+
+    public void EnsureToolbarWindow(bool startFolded = false)
+    {
+        var inFullscreenBoard = WindowCoordinator.CurrentScene == InkGlideWorkspaceScene.FullscreenBoard;
+        if (_toolbarWindow is null)
+        {
+            _toolbarWindow = new FloatingToolbarWindow(startFolded);
+            if (!inFullscreenBoard)
+            {
+                _toolbarWindow.ShowZeroFlash();
+            }
+            Dispatcher.UIThread.Post(RegisterHotkeysForToolbarWindow, DispatcherPriority.Loaded);
+        }
+        else
+        {
+            if (startFolded)
+            {
+                _toolbarWindow.SetFolded(true);
+            }
+            else if (!inFullscreenBoard)
+            {
+                _toolbarWindow.SetFolded(false);
+                _toolbarWindow.ShowZeroFlash();
+            }
+        }
+    }
+
+    public void ShowFRandomWindow(string? tabId = null)
+    {
+        if (_frandomMainWindow is null)
+        {
+            _frandomMainWindow = new FRandomMainWindow(tabId ?? "rollcall");
+            _frandomMainWindow.Closed += (_, _) => _frandomMainWindow = null;
+        }
+
+        _frandomMainWindow.ShowZeroFlash(tabId);
+    }
+
+    public void PresentFRandomResult(DrawHistoryEntry entry, string announcement, IReadOnlyList<string>? rollPool = null)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            _frandomResultOverlay ??= new FRandomResultOverlayWindow();
+            _frandomResultOverlay.PresentResult(entry, announcement, rollPool);
+        });
+    }
+
+    public async Task TriggerQuickPickAsync(int count = 1)
+    {
+        var outcome = await FRandomCoordinator.ExecuteStudentDrawAsync(
+            FRandomDrawMode.QuickDraw,
+            Math.Clamp(count, 1, 30));
+        if (outcome.Succeeded && outcome.Entry is not null)
+        {
+            var poolNames = FRandomStore.GetActiveRoster().Students
+                .Where(s => s.IsActive)
+                .Select(s => s.Name)
+                .ToArray();
+            PresentFRandomResult(outcome.Entry, outcome.AnnouncementText ?? string.Empty, poolNames);
+        }
+        else if (!string.IsNullOrWhiteSpace(outcome.StatusMessage))
+        {
+            await Notifications.NotifyAsync("课堂点名提示", outcome.StatusMessage, InkGlideNotificationSeverity.Warning, 3200);
+        }
+    }
+
+    public void ShowSettingsWindow(string? initialPageId = null)
+    {
+        var elevateAboveWhiteboard = _whiteboardWindow is { IsVisible: true };
+        if (_settingsWindow is { IsVisible: true })
+        {
+            if (!string.IsNullOrWhiteSpace(initialPageId))
+            {
+                _settingsWindow.NavigateToPage(initialPageId);
+            }
+
+            _settingsWindow.PresentWithContextZOrder(elevateAboveWhiteboard);
+            return;
+        }
+
+        _settingsWindow = new SettingsWindow(initialPageId);
+        _settingsWindow.Closed += (_, _) => _settingsWindow = null;
+        _settingsWindow.PresentWithContextZOrder(elevateAboveWhiteboard);
+    }
+
+    public void ToggleQuickTheme()
+    {
+        var current = SettingsService.Current;
+        var next = ActualThemeVariant == ThemeVariant.Dark ? AppThemeMode.Light : AppThemeMode.Dark;
+        current.FollowHostTheme = false;
+        current.ThemeMode = next;
+        ApplyAppearanceFromSettings(current);
+        _ = SettingsService.SaveAsync(current, ["appearance.followHostTheme", "appearance.themeMode"]);
+    }
+
+    public void ApplyAppearanceFromSettings(InkGlideSettings settings)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (settings.FollowHostTheme && FabricBus.LatestHostAppearance is { } hostApp)
+            {
+                ApplyHostAppearance(hostApp);
+            }
+            else
+            {
+                RequestedThemeVariant = settings.ThemeMode switch
+                {
+                    AppThemeMode.Light => ThemeVariant.Light,
+                    AppThemeMode.Dark => ThemeVariant.Dark,
+                    _ => ThemeVariant.Default
+                };
+
+                if (Styles.OfType<FluentAvaloniaTheme>().FirstOrDefault() is { } faTheme)
+                {
+                    if (!string.IsNullOrWhiteSpace(settings.AccentColorHex) &&
+                        Color.TryParse(settings.AccentColorHex, out var accent))
+                    {
+                        faTheme.CustomAccentColor = accent;
+                    }
+                    else
+                    {
+                        faTheme.CustomAccentColor = null;
+                    }
+                }
+            }
+
+            if (_trayIcon is not null)
+            {
+                _trayIcon.IsVisible = settings.ShowTrayIcon;
+            }
+        });
+    }
+
+    private void OnHostSynchronized(SuiteHelloResponse snapshot)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (SettingsService.Current.FollowHostTheme)
+            {
+                ApplyHostAppearance(snapshot.Appearance);
+            }
+
+            if (SettingsService.Current.FollowHostLanguage &&
+                !string.IsNullOrWhiteSpace(snapshot.Appearance.LanguageCode))
+            {
+                LocalizationService.ApplyLanguage(snapshot.Appearance.LanguageCode);
+            }
+
+            _annotationWindow?.Session.SetCurrentSubject(snapshot.Lessons.CurrentSubjectName);
+            _whiteboardWindow?.Session.SetCurrentSubject(snapshot.Lessons.CurrentSubjectName);
+        });
+    }
+
+    private void OnHostAppearanceChanged(SuiteAppearanceSnapshot appearance)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (SettingsService.Current.FollowHostTheme)
+            {
+                ApplyHostAppearance(appearance);
+            }
+
+            if (SettingsService.Current.FollowHostLanguage &&
+                !string.IsNullOrWhiteSpace(appearance.LanguageCode))
+            {
+                LocalizationService.ApplyLanguage(appearance.LanguageCode);
+            }
+        });
+    }
+
+    private void OnHostLessonsChanged(SuiteLessonsSnapshot lessons)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            _annotationWindow?.Session.SetCurrentSubject(lessons.CurrentSubjectName);
+            _whiteboardWindow?.Session.SetCurrentSubject(lessons.CurrentSubjectName);
+        });
+    }
+
+    private void ApplyHostAppearance(SuiteAppearanceSnapshot appearance)
+    {
+        RequestedThemeVariant = appearance.EffectiveIsDark ? ThemeVariant.Dark : ThemeVariant.Light;
+        if (Styles.OfType<FluentAvaloniaTheme>().FirstOrDefault() is { } faTheme &&
+            appearance.AccentColorArgb != 0)
+        {
+            var argb = appearance.AccentColorArgb;
+            faTheme.CustomAccentColor = Color.FromArgb(
+                (byte)((argb >> 24) & 0xFF),
+                (byte)((argb >> 16) & 0xFF),
+                (byte)((argb >> 8) & 0xFF),
+                (byte)(argb & 0xFF));
+        }
+    }
+
+    private void OnSettingsChanged(InkGlideSettings settings, IReadOnlyCollection<string> changedKeys)
+    {
+        ApplyAppearanceFromSettings(settings);
+
+        if (changedKeys.Contains(InkGlideSettingsService.DefaultRosterSettingKey))
+        {
+            _ = FRandomStore.SyncDefaultRosterFromPlainTextAsync();
+        }
+
+        if (changedKeys.Contains("linkage.fabricBusEnabled"))
+        {
+            _ = FabricBus.SetEnabledAsync(settings.FabricBusEnabled);
+        }
+
+        if (changedKeys.Contains("window.drawpadBlocker.enabled") || changedKeys.Contains("window.drawpadBlocker.targets"))
+        {
+            DrawpadBlocker.Configure(settings.DrawpadBlockerEnabled, settings.DrawpadBlockerTargets);
+        }
+
+        if (changedKeys.Contains("general.autoStartMode"))
+        {
+            try
+            {
+                var shouldSelfStart = settings.AutoStartMode is AutoStartMode.SelfAutoStart or AutoStartMode.FollowHostOrSelf;
+                Win32WindowHelper.SetSelfAutoStart(shouldSelfStart, Paths.ExecutablePath);
+            }
+            catch
+            {
+                // 写注册表失败不阻断设置保存。
+            }
+        }
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            _toolbarWindow?.ApplySettings(settings);
+            _annotationWindow?.ApplySettings(settings);
+            _whiteboardWindow?.ApplySettings(settings);
+            _pptControlsWindow?.ApplySettings(settings);
+            SyncStandaloneFRandomFloat(settings);
+            if (changedKeys.Any(k => k.StartsWith("hotkeys.", StringComparison.Ordinal)))
+            {
+                RegisterHotkeysForToolbarWindow();
+            }
+        });
+    }
+
+    private void SyncStandaloneFRandomFloat(InkGlideSettings settings)
+    {
+        if (settings.FRandomStandaloneFloatWindow)
+        {
+            _frandomMiniFloat ??= new FRandomMiniFloatWindow();
+            _frandomMiniFloat.ApplySettings(settings);
+        }
+        else
+        {
+            _frandomMiniFloat?.Hide();
+        }
+    }
+
+    private async ValueTask<SuiteActionInvokeResponse> OnHostActionRequestedAsync(
+        SuiteActionInvokeRequest request,
+        CancellationToken cancellationToken)
+    {
+        switch (request.ActionId)
+        {
+            case InkGlideCapabilitiesCatalog.CapFRandomPick:
+            case InkGlideCapabilitiesCatalog.CapFRandomPickAlias:
+            {
+                var count = TryReadIntArg(request.ArgsJson, "count", 1);
+                var outcome = await FRandomCoordinator.ExecuteStudentDrawAsync(
+                    FRandomDrawMode.QuickDraw,
+                    count,
+                    cancellationToken: cancellationToken).ConfigureAwait(false);
+                if (outcome.Succeeded && outcome.Entry is not null)
+                {
+                    PresentFRandomResult(outcome.Entry, outcome.AnnouncementText ?? string.Empty);
+                    var resultJson = JsonSerializer.Serialize(new
+                    {
+                        picked = outcome.Entry.Items.Select(i => i.DisplayName).ToArray(),
+                        batchId = outcome.Entry.BatchId
+                    });
+                    return new SuiteActionInvokeResponse(true, ResultJson: resultJson);
+                }
+                return new SuiteActionInvokeResponse(false, Error: outcome.StatusMessage);
+            }
+
+            case InkGlideCapabilitiesCatalog.CapFRandomLottery:
+            {
+                var count = TryReadIntArg(request.ArgsJson, "count", 1);
+                var outcome = await FRandomCoordinator.ExecuteLotteryDrawAsync(count, cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
+                if (outcome.Succeeded && outcome.Entry is not null)
+                {
+                    PresentFRandomResult(outcome.Entry, outcome.AnnouncementText ?? string.Empty);
+                    return new SuiteActionInvokeResponse(true);
+                }
+                return new SuiteActionInvokeResponse(false, Error: outcome.StatusMessage);
+            }
+
+            case InkGlideCapabilitiesCatalog.CapFRandomSwitchProfile:
+            {
+                var rosterId = TryReadStringArg(request.ArgsJson, "rosterId");
+                if (!string.IsNullOrWhiteSpace(rosterId))
+                {
+                    SettingsService.Current.FRandomDefaultRosterId = rosterId;
+                    await SettingsService.SaveAsync(SettingsService.Current, ["frandom.defaultRosterId"], cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                return new SuiteActionInvokeResponse(true);
+            }
+
+            case InkGlideCapabilitiesCatalog.CapTimerStart:
+            {
+                var seconds = TryReadIntArg(request.ArgsJson, "seconds", 300);
+                Dispatcher.UIThread.Post(() =>
+                {
+                    ShowFRandomWindow("timer");
+                    _frandomMainWindow?.StartCountdownFromExternal(seconds);
+                });
+                return new SuiteActionInvokeResponse(true);
+            }
+
+            case InkGlideCapabilitiesCatalog.CapCanvasSaveAndClear:
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (_annotationWindow?.Session.Pages.Any(p => p.HasAnyContent) == true)
+                    {
+                        SaveDesktopAnnotationUInk();
+                        ClearDesktopAnnotation();
+                    }
+                    if (_whiteboardWindow?.Session.Pages.Any(p => p.HasAnyContent) == true)
+                    {
+                        var dir = SettingsService.Current.BoardsRootDir;
+                        if (string.IsNullOrWhiteSpace(dir)) dir = Paths.DefaultBoardsDirectory;
+                        _whiteboardWindow.Session.SaveToUInk(Path.Combine(dir, $"Whiteboard_{DateTime.Now:yyyyMMdd_HHmmss}.uink"));
+                        _whiteboardWindow.Session.ClearCurrentPage(SettingsService.Current.ClearKeepsInsertedImages);
+                    }
+                });
+                return new SuiteActionInvokeResponse(true);
+
+            case InkGlideCapabilitiesCatalog.CapBoothToggle:
+                Dispatcher.UIThread.Post(ToggleVideoBooth);
+                return new SuiteActionInvokeResponse(true);
+
+            default:
+                Dispatcher.UIThread.Post(() =>
+                {
+                    switch (request.ActionId)
+                    {
+                        case InkGlideCapabilitiesCatalog.CapToolbarSetFolded:
+                            EnsureToolbarWindow();
+                            _toolbarWindow?.SetFolded(!request.IsRevert);
+                            break;
+
+                        case InkGlideCapabilitiesCatalog.CapPalmCalibrate:
+                            ShowSettingsWindow("ink");
+                            break;
+
+                        case InkGlideCapabilitiesCatalog.CapToolbarSetMode:
+                            var targetMode = TryReadStringArg(request.ArgsJson, "mode");
+                            if (string.Equals(targetMode, "Whiteboard", StringComparison.OrdinalIgnoreCase))
+                            {
+                                OpenWhiteboard();
+                            }
+                            else if (string.Equals(targetMode, "Booth", StringComparison.OrdinalIgnoreCase))
+                            {
+                                OpenVideoBooth();
+                            }
+                            else if (string.Equals(targetMode, "Pen", StringComparison.OrdinalIgnoreCase))
+                            {
+                                SwitchDesktopTool(CanvasWorkTool.Pen);
+                            }
+                            else if (string.Equals(targetMode, "RadialBall", StringComparison.OrdinalIgnoreCase))
+                            {
+                                SettingsService.Current.ToolbarMode = ToolbarMode.RadialBall;
+                                _ = SettingsService.SaveAsync(SettingsService.Current, ["appearance.toolbarMode"]);
+                            }
+                            else if (string.Equals(targetMode, "ClassicBar", StringComparison.OrdinalIgnoreCase))
+                            {
+                                SettingsService.Current.ToolbarMode = ToolbarMode.ClassicBar;
+                                _ = SettingsService.SaveAsync(SettingsService.Current, ["appearance.toolbarMode"]);
+                            }
+                            else
+                            {
+                                EnsureToolbarWindow(startFolded: false);
+                            }
+                            break;
+                    }
+                });
+                return new SuiteActionInvokeResponse(true);
+        }
+    }
+
+    private ValueTask<SuiteLifecyclePrepareResponse> OnHostLifecyclePrepareAsync(
+        SuiteLifecyclePrepareRequest request,
+        CancellationToken cancellationToken)
+    {
+        // 热更新或冷恢复前先执行无损墨迹刷盘并标记保留恢复文件，再安全退出释放句柄
+        _preserveRecoveryOnExit = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            _annotationWindow?.Session.FlushRecoverySnapshot();
+            _whiteboardWindow?.Session.FlushRecoverySnapshot();
+            _desktop?.Shutdown();
+        });
+        return ValueTask.FromResult(new SuiteLifecyclePrepareResponse(true));
+    }
+
+    private static int TryReadIntArg(string? json, string propertyName, int fallback)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return fallback;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty(propertyName, out var prop) && prop.TryGetInt32(out var val))
+            {
+                return val;
+            }
+        }
+        catch
+        {
+            // 参数解析失败采用默认值。
+        }
+        return fallback;
+    }
+
+    private static string? TryReadStringArg(string? json, string propertyName)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty(propertyName, out var prop) && prop.ValueKind == JsonValueKind.String)
+            {
+                return prop.GetString();
+            }
+        }
+        catch
+        {
+            // 忽略解析失败。
+        }
+        return null;
+    }
+
+    public void RestartApplication()
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = Paths.ExecutablePath,
+                UseShellExecute = true
+            });
+        }
+        catch
+        {
+            // 忽略拉起异常。
+        }
+
+        _desktop?.Shutdown();
+    }
+
+    public void ShutdownApplication() => _desktop?.Shutdown();
+
+    private void InitializeTrayIcon()
+    {
+        var menu = new NativeMenu();
+
+        // 顶部品牌标识项（点击直达关于与更新页）
+        var brandItem = new NativeMenuItem("InkGlide");
+        TrayMenuGlyphAssist.SetUseBrandLogo(brandItem, true);
+        brandItem.Click += (_, _) => ShowSettingsWindow("about");
+        menu.Items.Add(brandItem);
+
+        menu.Items.Add(new NativeMenuItemSeparator());
+
+        // 核心教学工作区（使用线性 FluentIcons 矢量图标，自动适配浅色与深色菜单主题）
+        var toggleToolbarItem = CreateTrayItem("显示 / 隐藏批注栏", FluentIcons.EyeRegular, () =>
+        {
+            if (_toolbarWindow is null || !_toolbarWindow.IsVisible)
+            {
+                EnsureToolbarWindow(startFolded: false);
+            }
+            else
+            {
+                _toolbarWindow.ToggleClassicFoldOrRadial();
+            }
+        });
+        menu.Items.Add(toggleToolbarItem);
+
+        menu.Items.Add(CreateTrayItem("自由白板", FluentIcons.WhiteboardRegular, () => OpenWhiteboard()));
+        menu.Items.Add(CreateTrayItem("视频展台", FluentIcons.VideoRegular, () => OpenVideoBooth()));
+
+        // 课堂工具二级子菜单
+        var classroomMenu = new NativeMenu();
+        classroomMenu.Items.Add(CreateTrayItem("课堂点名", FluentIcons.PeopleRegular, () => ShowFRandomWindow("rollcall")));
+        classroomMenu.Items.Add(CreateTrayItem("单次闪抽", FluentIcons.SparkleRegular, () => _ = TriggerQuickPickAsync(1)));
+        classroomMenu.Items.Add(CreateTrayItem("课堂计时器", FluentIcons.TimerRegular, () => ShowFRandomWindow("timer")));
+        classroomMenu.Items.Add(new NativeMenuItemSeparator());
+        classroomMenu.Items.Add(CreateTrayItem("区域 / 全屏截屏", FluentIcons.ScreenshotRegular, () => StartScreenCapture()));
+        classroomMenu.Items.Add(CreateTrayItem("冻结当前屏幕", FluentIcons.WeatherSnowflakeRegular, () => ToggleScreenFreeze()));
+
+        var classroomRoot = new NativeMenuItem("课堂工具") { Menu = classroomMenu };
+        TrayMenuGlyphAssist.SetGlyph(classroomRoot, FluentIcons.GridRegular);
+        menu.Items.Add(classroomRoot);
+
+        menu.Items.Add(new NativeMenuItemSeparator());
+
+        // 设置与维护
+        menu.Items.Add(CreateTrayItem("InkGlide 设置", FluentIcons.SettingsRegular, () => ShowSettingsWindow()));
+
+        var maintenanceMenu = new NativeMenu();
+        maintenanceMenu.Items.Add(CreateTrayItem("打开配置数据目录", FluentIcons.FolderOpenRegular, () =>
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo { FileName = Paths.DataDirectory, UseShellExecute = true });
+            }
+            catch
+            {
+                // 忽略资源管理器拉起异常。
+            }
+        }));
+        maintenanceMenu.Items.Add(CreateTrayItem("重新打开欢迎向导", FluentIcons.CompassNorthwestRegular, () => ShowOobeWindow()));
+
+        var maintenanceRoot = new NativeMenuItem("更多操作") { Menu = maintenanceMenu };
+        TrayMenuGlyphAssist.SetGlyph(maintenanceRoot, FluentIcons.MoreHorizontalRegular);
+        menu.Items.Add(maintenanceRoot);
+
+        menu.Items.Add(new NativeMenuItemSeparator());
+
+        menu.Items.Add(CreateTrayItem("重启", FluentIcons.ArrowResetRegular, RestartApplication));
+        menu.Items.Add(CreateTrayItem("退出", FluentIcons.ArrowExitRegular, ShutdownApplication));
+
+        _trayIcon = new TrayIcon
+        {
+            ToolTipText = $"InkGlide v{InkGlideCapabilitiesCatalog.AppVersion}",
+            Icon = LoadExactDpiTrayWindowIcon(),
+            Menu = menu,
+            IsVisible = SettingsService.Current.ShowTrayIcon
+        };
+        _trayIcon.Clicked += (_, _) => ShowSettingsWindow();
+
+        var icons = new TrayIcons { _trayIcon };
+        TrayIcon.SetIcons(this, icons);
+    }
+
+    private static WindowIcon? LoadExactDpiTrayWindowIcon()
+    {
+        try
+        {
+            using var stream = AssetLoader.Open(new Uri("avares://InkGlide/Assets/AppLogo.ico"));
+            using var copy = new MemoryStream();
+            stream.CopyTo(copy);
+            var icoBytes = copy.ToArray();
+
+            var targetPx = Win32WindowHelper.GetSmallIconSizePx();
+            var matchedPng = TryExtractBestPngFromIco(icoBytes, targetPx);
+            if (matchedPng is not null)
+            {
+                using var pngStream = new MemoryStream(matchedPng);
+                return new WindowIcon(pngStream);
+            }
+
+            copy.Position = 0;
+            return new WindowIcon(copy);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static byte[]? TryExtractBestPngFromIco(byte[] icoBytes, int targetPx)
+    {
+        if (icoBytes.Length < 6) return null;
+        var count = BinaryPrimitives.ReadUInt16LittleEndian(icoBytes.AsSpan(4, 2));
+        if (count == 0 || icoBytes.Length < 6 + count * 16) return null;
+
+        int bestOffset = -1;
+        int bestSize = 0;
+        int bestScore = int.MaxValue;
+
+        for (var i = 0; i < count; i++)
+        {
+            var entryOffset = 6 + i * 16;
+            var w = icoBytes[entryOffset] == 0 ? 256 : icoBytes[entryOffset];
+            var size = (int)BinaryPrimitives.ReadUInt32LittleEndian(icoBytes.AsSpan(entryOffset + 8, 4));
+            var offset = (int)BinaryPrimitives.ReadUInt32LittleEndian(icoBytes.AsSpan(entryOffset + 12, 4));
+            if (size < 8 || offset < 0 || offset + size > icoBytes.Length) continue;
+
+            // 仅提取内嵌 PNG 帧，优先精确命中 SM_CXSMICON，其次取最接近的更大尺寸避免拉伸失真。
+            var isPng = icoBytes[offset] == 0x89 && icoBytes[offset + 1] == 0x50 &&
+                        icoBytes[offset + 2] == 0x4E && icoBytes[offset + 3] == 0x47;
+            if (!isPng) continue;
+
+            var score = w == targetPx
+                ? 0
+                : w > targetPx
+                    ? (w - targetPx)
+                    : 1000 + (targetPx - w);
+            if (score < bestScore)
+            {
+                bestScore = score;
+                bestOffset = offset;
+                bestSize = size;
+            }
+        }
+
+        if (bestOffset < 0 || bestSize <= 0) return null;
+        var result = new byte[bestSize];
+        Buffer.BlockCopy(icoBytes, bestOffset, result, 0, bestSize);
+        return result;
+    }
+
+    private static NativeMenuItem CreateTrayItem(string header, string glyph, Action onClick)
+    {
+        var item = new NativeMenuItem(header);
+        TrayMenuGlyphAssist.SetGlyph(item, glyph);
+        item.Click += (_, _) => onClick();
+        return item;
+    }
+
+    private void OnDesktopExit(object? sender, ControlledApplicationLifetimeExitEventArgs e)
+    {
+        // 正常退出时自动清理临时崩溃恢复文件，仅在异常崩溃或热更新交接时保留恢复快照
+        if (!_preserveRecoveryOnExit)
+        {
+            TryDeleteFileQuietly(Path.Combine(Paths.RecoveryDirectory, "recovery-session.uink"));
+            TryDeleteFileQuietly(Path.Combine(Paths.RecoveryDirectory, "whiteboard-recovery.uink"));
+        }
+
+        Notifications.Dispose();
+        _trayIcon?.Dispose();
+        GlobalHotkeys.Dispose();
+        DrawpadBlocker.Dispose();
+        PptCoordinator.Dispose();
+        FRandomCoordinator.Dispose();
+        ZOrderManager.Dispose();
+        FabricBus.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        DiagnosticsService.Dispose();
+        LoggerFactory.Dispose();
+    }
+}

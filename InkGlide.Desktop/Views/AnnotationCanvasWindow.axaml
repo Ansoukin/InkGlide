@@ -1,0 +1,38 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="InkGlide.Desktop.Views.AnnotationCanvasWindow"
+        Title="InkGlide 桌面批注层"
+        WindowDecorations="None"
+        TransparencyLevelHint="Transparent"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        CanResize="False"
+        Focusable="False">
+    <Grid Name="RootGrid" Background="Transparent">
+        <ContentControl Name="SurfaceHost" />
+
+        <Canvas Name="SelectionOverlayCanvas" IsHitTestVisible="True">
+            <Border Name="SelectionActionBar"
+                    IsVisible="False"
+                    Padding="6,4"
+                    CornerRadius="10"
+                    BorderThickness="1"
+                    BoxShadow="0 6 20 0 #48000000, 0 1 4 0 #26000000">
+                <StackPanel Name="SelectionActionHost"
+                            Orientation="Horizontal"
+                            Spacing="2"
+                            VerticalAlignment="Center" />
+            </Border>
+
+            <Border Name="SelectionMoreCard"
+                    IsVisible="False"
+                    Padding="10,8"
+                    CornerRadius="10"
+                    BorderThickness="2"
+                    BoxShadow="0 8 24 0 #48000000">
+                <StackPanel Name="SelectionMoreHost" Spacing="8" />
+            </Border>
+        </Canvas>
+    </Grid>
+</Window>

@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>InkGlide.Core</RootNamespace>
+    <AssemblyName>InkGlide.Core</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(UseLocalClassFabricProjects)' == 'true'">
+    <ProjectReference Include="$(ClassFabricLocalRoot)\ClassIsland.Suite.Protocol\ClassIsland.Suite.Protocol.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(UseLocalClassFabricProjects)' != 'true'">
+    <PackageReference Include="ClassIsland.Suite.Protocol" Version="$(SuitePackageVersion)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="$(CommunityToolkitMvvmVersion)" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="$(MicrosoftExtensionsVersion)" />
+    <PackageReference Include="Microsoft.Extensions.Logging" Version="$(MicrosoftExtensionsVersion)" />
+    <PackageReference Include="Sentry" Version="$(SentryVersion)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Update="Localization\**\*.resx">
+      <Generator>PublicResXFileCodeGenerator</Generator>
+    </EmbeddedResource>
+  </ItemGroup>
+
+</Project>
