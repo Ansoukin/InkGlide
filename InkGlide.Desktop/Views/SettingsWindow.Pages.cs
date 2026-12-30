@@ -1095,6 +1095,15 @@ public sealed partial class SettingsWindow
         {
             host.Children.Add(CreateSectionHeader("课堂计时器与校时时钟", isFirst: true));
 
+            var openTimerBtn = new Button { Content = "打开课堂计时器", Classes = { "accent" }, Padding = new Thickness(14, 6), CornerRadius = new CornerRadius(6) };
+            openTimerBtn.Click += (_, _) => App.CurrentApp.ShowTimerMainWindow();
+            var openMiniTimerBtn = new Button { Content = "弹出悬浮小窗", Padding = new Thickness(12, 6), CornerRadius = new CornerRadius(6) };
+            openMiniTimerBtn.Click += (_, _) => App.CurrentApp.ShowTimerMiniWindow();
+            host.Children.Add(CreateActionCard(
+                "独立三合一课堂计时器",
+                "支持倒计时、双盘秒表与精准校时时钟；全屏白板与展台内自动切换为原生内嵌浮卡，不抢占窗口焦点。",
+                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { openMiniTimerBtn, openTimerBtn } }));
+
             host.Children.Add(CreateToggleCard("同步 ClassFabric 精准校时",
                 "联机时自动对齐课表时钟，避免大屏本地时间偏差。",
                 s.FRandomTimerSyncHostTime, v => SaveSetting("frandom.timer.syncHostTime", m => m.FRandomTimerSyncHostTime = v)));
@@ -1129,7 +1138,7 @@ public sealed partial class SettingsWindow
             {
                 Text = isConnected
                     ? $"已连接到 ClassFabric {bus.LatestHostSnapshot?.HostVersion}，外观主题与课表状态正在实时同步。"
-                    : "当前未检测到运行中的 ClassFabric，InkGlide 正以独立自治模式完整运行。",
+                    : "当前未检测到运行中的 ClassFabric，InkGlide 正在独立运行，所有本地功能完整可用。",
                 FontSize = 12.5,
                 Foreground = ResolveBrush("TextFillColorSecondaryBrush", "#FF6B7280"),
                 TextWrapping = TextWrapping.Wrap

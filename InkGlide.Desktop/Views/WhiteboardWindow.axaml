@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="using:InkGlide.Desktop.Controls"
         x:Class="InkGlide.Desktop.Views.WhiteboardWindow"
         Title="InkGlide 自由白板"
         WindowDecorations="None"
@@ -103,6 +104,9 @@
                 <StackPanel Name="SelectionMoreHost" Spacing="8" />
             </Border>
         </Canvas>
+
+        <!-- 白板 / 展台原生内嵌课堂计时浮卡（无独立窗口焦点抢占，自适应白板深浅主题） -->
+        <controls:BoardTimerWidget x:Name="BoardTimerHost" />
 
         <ThemeVariantScope Name="PopupThemeScope"
                            HorizontalAlignment="Stretch"

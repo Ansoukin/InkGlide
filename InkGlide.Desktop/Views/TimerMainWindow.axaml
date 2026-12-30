@@ -1,0 +1,329 @@
+<windowing:FAAppWindow xmlns="https://github.com/avaloniaui"
+                       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                       xmlns:windowing="clr-namespace:FluentAvalonia.UI.Windowing;assembly=FluentAvalonia"
+                       x:Class="InkGlide.Desktop.Views.TimerMainWindow"
+                       Title="InkGlide 课堂计时器"
+                       Width="980" Height="620"
+                       MinWidth="760" MinHeight="500"
+                       WindowStartupLocation="CenterScreen"
+                       TransparencyLevelHint="Mica,AcrylicBlur,None"
+                       Background="{DynamicResource SolidBackgroundFillColorBaseBrush}"
+                       KeyDown="OnWindowKeyDown">
+    <Grid RowDefinitions="Auto,*">
+        <!-- 顶部标题栏区（全屏模式自动收起） -->
+        <Grid x:Name="TitleBarRegion"
+              Grid.Row="0"
+              Height="42"
+              Margin="16,0,148,0"
+              IsHitTestVisible="False">
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Image Source="avares://InkGlide/Assets/AppLogo.ico"
+                       Width="18" Height="18"
+                       VerticalAlignment="Center" />
+                <TextBlock Text="课堂计时器"
+                           FontSize="13"
+                           FontWeight="Medium"
+                           VerticalAlignment="Center" />
+            </StackPanel>
+        </Grid>
+
+        <!-- 主内容舞台：按窗口/全屏尺寸动态响应式缩放，确保 1080P 及教室大屏下饱满大气 -->
+        <Border x:Name="MainStageFrame"
+                Grid.Row="1"
+                Margin="16,4,16,16"
+                CornerRadius="12"
+                Background="{DynamicResource LayerFillColorDefaultBrush}"
+                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                Padding="32,24">
+            <Grid RowDefinitions="*,Auto" RowSpacing="24">
+                <!-- 中央超大数字舞台 -->
+                <Grid Grid.Row="0" VerticalAlignment="Center">
+                    <!-- 1. 倒计时：窗口模式为拨盘 + 预设；全屏模式单列超大翻页式数字块绝对居中 -->
+                    <Grid x:Name="CountdownColumnsGrid"
+                          ColumnDefinitions="1.22*,Auto,0.78*"
+                          ColumnSpacing="30"
+                          HorizontalAlignment="Stretch"
+                          VerticalAlignment="Center">
+                        <StackPanel Grid.Column="0"
+                                    Spacing="22"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center">
+                            <StackPanel x:Name="CountdownDigitsRow"
+                                        Orientation="Horizontal"
+                                        Spacing="12"
+                                        HorizontalAlignment="Center"
+                                        VerticalAlignment="Center">
+                                <StackPanel x:Name="HourGroup" Spacing="10" MinWidth="136" HorizontalAlignment="Center">
+                                    <Button x:Name="HourPlusBtn" Height="40" CornerRadius="10" HorizontalAlignment="Stretch" Tag="3600" Click="OnAdjustSecondsClick" />
+                                    <Border x:Name="HourBox" CornerRadius="16" Padding="18,10" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                        <TextBlock x:Name="HourDigitText" Text="00" FontSize="76" FontWeight="Bold" FontFeatures="+tnum" HorizontalAlignment="Center" TextAlignment="Center" />
+                                    </Border>
+                                    <Button x:Name="HourMinusBtn" Height="40" CornerRadius="10" HorizontalAlignment="Stretch" Tag="-3600" Click="OnAdjustSecondsClick" />
+                                </StackPanel>
+
+                                <TextBlock x:Name="Colon1Text" Text=":" FontSize="66" FontWeight="Bold" VerticalAlignment="Center" Opacity="0.52" Margin="0,-6,0,0" />
+
+                                <StackPanel x:Name="MinuteGroup" Spacing="10" MinWidth="136" HorizontalAlignment="Center">
+                                    <Button x:Name="MinutePlusBtn" Height="40" CornerRadius="10" HorizontalAlignment="Stretch" Tag="60" Click="OnAdjustSecondsClick" />
+                                    <Border x:Name="MinuteBox" CornerRadius="16" Padding="18,10" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                        <TextBlock x:Name="MinuteDigitText" Text="05" FontSize="76" FontWeight="Bold" FontFeatures="+tnum" HorizontalAlignment="Center" TextAlignment="Center" />
+                                    </Border>
+                                    <Button x:Name="MinuteMinusBtn" Height="40" CornerRadius="10" HorizontalAlignment="Stretch" Tag="-60" Click="OnAdjustSecondsClick" />
+                                </StackPanel>
+
+                                <TextBlock x:Name="Colon2Text" Text=":" FontSize="66" FontWeight="Bold" VerticalAlignment="Center" Opacity="0.52" Margin="0,-6,0,0" />
+
+                                <StackPanel x:Name="SecondGroup" Spacing="10" MinWidth="136" HorizontalAlignment="Center">
+                                    <Button x:Name="SecondPlusBtn" Height="40" CornerRadius="10" HorizontalAlignment="Stretch" Tag="10" Click="OnAdjustSecondsClick" />
+                                    <Border x:Name="SecondBox" CornerRadius="16" Padding="18,10" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                        <TextBlock x:Name="SecondDigitText" Text="00" FontSize="76" FontWeight="Bold" FontFeatures="+tnum" HorizontalAlignment="Center" TextAlignment="Center" />
+                                    </Border>
+                                    <Button x:Name="SecondMinusBtn" Height="40" CornerRadius="10" HorizontalAlignment="Stretch" Tag="-10" Click="OnAdjustSecondsClick" />
+                                </StackPanel>
+                            </StackPanel>
+
+                            <ProgressBar x:Name="CountdownProgressBar"
+                                         Width="474" Height="7"
+                                         CornerRadius="3.5"
+                                         Minimum="0" Maximum="100" Value="100" />
+                        </StackPanel>
+
+                        <Border x:Name="CountdownDivider"
+                                Grid.Column="1"
+                                Width="1"
+                                Margin="0,12"
+                                Background="{DynamicResource DividerStrokeColorDefaultBrush}" />
+
+                        <StackPanel x:Name="CountdownPresetColumn"
+                                    Grid.Column="2"
+                                    Spacing="12"
+                                    MaxWidth="340"
+                                    VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Left">
+                                <Button x:Name="PresetCommonTabBtn" Content="常用" Padding="12,5" FontSize="13.5" CornerRadius="7" BorderThickness="0" Click="OnPresetCommonTabClick" />
+                                <Button x:Name="PresetRecentTabBtn" Content="最近" Padding="12,5" FontSize="13.5" CornerRadius="7" BorderThickness="0" Click="OnPresetRecentTabClick" />
+                            </StackPanel>
+
+                            <UniformGrid x:Name="CommonPresetsGrid" Columns="3" Rows="2" ColumnSpacing="10" RowSpacing="10">
+                                <Button Content="01:00" Height="56" FontSize="17" FontWeight="SemiBold" CornerRadius="9" HorizontalAlignment="Stretch" Tag="60" Click="OnPresetButtonClick" />
+                                <Button Content="03:00" Height="56" FontSize="17" FontWeight="SemiBold" CornerRadius="9" HorizontalAlignment="Stretch" Tag="180" Click="OnPresetButtonClick" />
+                                <Button Content="05:00" Height="56" FontSize="17" FontWeight="SemiBold" CornerRadius="9" HorizontalAlignment="Stretch" Tag="300" Click="OnPresetButtonClick" />
+                                <Button Content="10:00" Height="56" FontSize="17" FontWeight="SemiBold" CornerRadius="9" HorizontalAlignment="Stretch" Tag="600" Click="OnPresetButtonClick" />
+                                <Button Content="15:00" Height="56" FontSize="17" FontWeight="SemiBold" CornerRadius="9" HorizontalAlignment="Stretch" Tag="900" Click="OnPresetButtonClick" />
+                                <Button Content="30:00" Height="56" FontSize="17" FontWeight="SemiBold" CornerRadius="9" HorizontalAlignment="Stretch" Tag="1800" Click="OnPresetButtonClick" />
+                            </UniformGrid>
+
+                            <UniformGrid x:Name="RecentPresetsGrid" IsVisible="False" Columns="3" Rows="2" ColumnSpacing="10" RowSpacing="10" MinHeight="122" />
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- 2. 秒表：纯单列绝对居中，有计次时动态分栏 -->
+                    <Grid x:Name="StopwatchStage"
+                          IsVisible="False"
+                          ColumnDefinitions="*"
+                          ColumnSpacing="0"
+                          HorizontalAlignment="Stretch"
+                          VerticalAlignment="Center">
+                        <StackPanel Grid.Column="0"
+                                    Spacing="22"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center">
+                            <TextBlock x:Name="StopwatchReadoutText"
+                                       Text="00:00.00"
+                                       FontSize="106"
+                                       FontWeight="Bold"
+                                       FontFeatures="+tnum"
+                                       HorizontalAlignment="Center" />
+                            <StackPanel x:Name="StopwatchSubControls" Orientation="Horizontal" Spacing="16" HorizontalAlignment="Center">
+                                <CheckBox x:Name="StopwatchMsCheckBox"
+                                          Content="百分秒"
+                                          FontSize="15"
+                                          VerticalAlignment="Center"
+                                          IsCheckedChanged="OnStopwatchMsCheckedChanged" />
+                                <Button x:Name="AddLapButton"
+                                        Content="计次"
+                                        Height="40"
+                                        Padding="24,0"
+                                        FontSize="15"
+                                        CornerRadius="9"
+                                        Click="OnAddLapClick" />
+                                <Button x:Name="ClearLapsButton"
+                                        Content="清空"
+                                        Height="40"
+                                        Padding="18,0"
+                                        FontSize="15"
+                                        CornerRadius="9"
+                                        IsVisible="False"
+                                        Click="OnClearLapsClick" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <Border x:Name="StopwatchLapsDivider"
+                                Grid.Column="1"
+                                IsVisible="False"
+                                Width="1"
+                                Margin="0,10"
+                                Background="{DynamicResource DividerStrokeColorDefaultBrush}" />
+
+                        <Border x:Name="StopwatchLapsCard"
+                                Grid.Column="2"
+                                IsVisible="False"
+                                Width="300"
+                                Height="280"
+                                CornerRadius="10"
+                                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1"
+                                Background="{DynamicResource CardBackgroundFillColorDefaultBrush}">
+                            <Grid RowDefinitions="Auto,*">
+                                <Border Grid.Row="0"
+                                        Padding="14,10"
+                                        BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                                        BorderThickness="0,0,0,1"
+                                        Background="{DynamicResource SubtleFillColorSecondaryBrush}">
+                                    <Grid ColumnDefinitions="46,*,*">
+                                        <TextBlock Grid.Column="0" Text="#" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                        <TextBlock Grid.Column="1" Text="单圈" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                        <TextBlock Grid.Column="2" Text="总计" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Right" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                    </Grid>
+                                </Border>
+                                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                                    <StackPanel x:Name="LapsListPanel" Spacing="0" />
+                                </ScrollViewer>
+                            </Grid>
+                        </Border>
+                    </Grid>
+
+                    <!-- 3. 时钟：超大数字 + 公历日期星期 + 传统中国农历 -->
+                    <StackPanel x:Name="ClockStage"
+                                IsVisible="False"
+                                Spacing="14"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center">
+                        <TextBlock x:Name="ClockReadoutText"
+                                   Text="00:00:00"
+                                   FontSize="126"
+                                   FontWeight="Bold"
+                                   FontFeatures="+tnum"
+                                   HorizontalAlignment="Center" />
+                        <TextBlock x:Name="ClockDateText"
+                                   Text=""
+                                   FontSize="24"
+                                   FontWeight="Medium"
+                                   HorizontalAlignment="Center"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                        <TextBlock x:Name="ClockLunarText"
+                                   Text=""
+                                   FontSize="19"
+                                   HorizontalAlignment="Center"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                </Grid>
+
+                <!-- 底部大屏人体工程学统一触控坞（随窗口/全屏自动缩放按钮尺寸） -->
+                <Grid Grid.Row="1" ColumnDefinitions="*,Auto,*" VerticalAlignment="Center">
+                    <!-- 左下：三模式分段切换 -->
+                    <Border Grid.Column="0"
+                            HorizontalAlignment="Left"
+                            VerticalAlignment="Center"
+                            CornerRadius="12"
+                            Padding="5"
+                            Background="{DynamicResource SubtleFillColorSecondaryBrush}"
+                            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1">
+                        <StackPanel Orientation="Horizontal" Spacing="4">
+                            <Button x:Name="ModeCountdownBtn"
+                                    Content="倒计时"
+                                    MinWidth="84" Height="38"
+                                    FontSize="14.5"
+                                    CornerRadius="8"
+                                    BorderThickness="0"
+                                    Click="OnModeCountdownClick" />
+                            <Button x:Name="ModeStopwatchBtn"
+                                    Content="秒表"
+                                    MinWidth="76" Height="38"
+                                    FontSize="14.5"
+                                    CornerRadius="8"
+                                    BorderThickness="0"
+                                    Click="OnModeStopwatchClick" />
+                            <Button x:Name="ModeClockBtn"
+                                    Content="时钟"
+                                    MinWidth="76" Height="38"
+                                    FontSize="14.5"
+                                    CornerRadius="8"
+                                    BorderThickness="0"
+                                    Click="OnModeClockClick" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 中下：重置 + 主强调开始/暂停 -->
+                    <StackPanel x:Name="BottomMainActions"
+                                Grid.Column="1"
+                                Orientation="Horizontal"
+                                Spacing="12"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center">
+                        <Button x:Name="ResetButton"
+                                Content="重置"
+                                Width="120" Height="46"
+                                FontSize="15.5"
+                                CornerRadius="10"
+                                Click="OnResetClick" />
+                        <Button x:Name="StartPauseButton"
+                                Content="开始"
+                                Classes="accent"
+                                Width="164" Height="46"
+                                FontSize="16.5"
+                                FontWeight="SemiBold"
+                                CornerRadius="10"
+                                Click="OnStartPauseClick" />
+                    </StackPanel>
+
+                    <!-- 右下：全屏长按退出 + 收起悬浮小卡 + 全屏切换 -->
+                    <StackPanel Grid.Column="2"
+                                Orientation="Horizontal"
+                                Spacing="10"
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Center">
+                        <StackPanel x:Name="ExitFullScreenHost"
+                                    Orientation="Horizontal"
+                                    Spacing="10"
+                                    VerticalAlignment="Center"
+                                    IsVisible="False">
+                            <ProgressBar x:Name="ExitHoldProgressBar"
+                                         Width="104" Height="7"
+                                         CornerRadius="3.5"
+                                         Minimum="0" Maximum="1" Value="0"
+                                         IsVisible="False"
+                                         VerticalAlignment="Center" />
+                            <Button x:Name="ExitFullScreenButton"
+                                    Height="46"
+                                    Padding="16,0"
+                                    CornerRadius="10"
+                                    ToolTip.Tip="长按 1.5 秒或按 Esc 退出全屏" />
+                        </StackPanel>
+
+                        <Button x:Name="ToMiniWindowButton"
+                                Width="42" Height="42"
+                                Padding="0"
+                                CornerRadius="10"
+                                Background="{DynamicResource SubtleFillColorSecondaryBrush}"
+                                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1"
+                                ToolTip.Tip="收起为悬浮小卡"
+                                Click="OnToMiniWindowClick" />
+                        <Button x:Name="FullScreenToggleButton"
+                                Width="42" Height="42"
+                                Padding="0"
+                                CornerRadius="10"
+                                Background="{DynamicResource SubtleFillColorSecondaryBrush}"
+                                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1"
+                                ToolTip.Tip="全屏大字"
+                                Click="OnToggleFullScreenClick" />
+                    </StackPanel>
+                </Grid>
+            </Grid>
+        </Border>
+    </Grid>
+</windowing:FAAppWindow>

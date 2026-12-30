@@ -33,11 +33,14 @@ public sealed class InkGlideWindowCoordinator
     private readonly Func<FRandomSettingsWindow?>? _getFRandomSettingsWindow;
     private readonly Func<FRandomMiniFloatWindow?> _getFRandomMiniFloat;
     private readonly Func<FRandomResultOverlayWindow?> _getFRandomResultOverlay;
+    private readonly Func<TimerMainWindow?>? _getTimerMainWindow;
+    private readonly Func<TimerMiniWindow?>? _getTimerMiniWindow;
     private readonly Func<nint> _getNotificationToastHwnd;
     private readonly Func<DevBuildWatermarkWindow?>? _getDevWatermarkWindow;
 
     private bool _toolbarWasVisibleBeforeBoard;
     private bool _pptControlsWasVisibleBeforeBoard;
+    private bool _timerMiniWasVisibleBeforeBoard;
 
     public InkGlideWorkspaceScene CurrentScene { get; private set; } = InkGlideWorkspaceScene.Desktop;
 
@@ -53,7 +56,9 @@ public sealed class InkGlideWindowCoordinator
         Func<FRandomResultOverlayWindow?> getFRandomResultOverlay,
         Func<nint> getNotificationToastHwnd,
         Func<DevBuildWatermarkWindow?>? getDevWatermarkWindow = null,
-        Func<FRandomSettingsWindow?>? getFRandomSettingsWindow = null)
+        Func<FRandomSettingsWindow?>? getFRandomSettingsWindow = null,
+        Func<TimerMainWindow?>? getTimerMainWindow = null,
+        Func<TimerMiniWindow?>? getTimerMiniWindow = null)
     {
         _getAnnotationWindow = getAnnotationWindow;
         _getToolbarWindow = getToolbarWindow;
@@ -65,6 +70,8 @@ public sealed class InkGlideWindowCoordinator
         _getFRandomSettingsWindow = getFRandomSettingsWindow;
         _getFRandomMiniFloat = getFRandomMiniFloat;
         _getFRandomResultOverlay = getFRandomResultOverlay;
+        _getTimerMainWindow = getTimerMainWindow;
+        _getTimerMiniWindow = getTimerMiniWindow;
         _getNotificationToastHwnd = getNotificationToastHwnd;
         _getDevWatermarkWindow = getDevWatermarkWindow;
     }
@@ -80,6 +87,7 @@ public sealed class InkGlideWindowCoordinator
         {
             _toolbarWasVisibleBeforeBoard = toolbar is { IsVisible: true };
             _pptControlsWasVisibleBeforeBoard = _getPptControlsWindow() is { IsVisible: true };
+            _timerMiniWasVisibleBeforeBoard = _getTimerMiniWindow?.Invoke() is { IsVisible: true };
         }
 
         CurrentScene = InkGlideWorkspaceScene.FullscreenBoard;
@@ -93,12 +101,32 @@ public sealed class InkGlideWindowCoordinator
         }
         _getPptResumeDialog()?.DismissSilently();
 
+        // 若桌面计时器正在运行或开着迷你小窗，进入白板时自动交棒给白板原生浮卡，避免独立窗口抢焦。
+        var timerMini = _getTimerMiniWindow?.Invoke();
+        var timerMain = _getTimerMainWindow?.Invoke();
+        var shouldHandoffTimerToBoard = _timerMiniWasVisibleBeforeBoard ||
+            App.CurrentApp.TimerService.ShouldCarryOverAcrossScenes ||
+            timerMain is { IsVisible: true };
+        if (shouldHandoffTimerToBoard)
+        {
+            timerMini?.HideSilently();
+            if (timerMain is { IsVisible: true })
+            {
+                timerMain.Hide();
+            }
+            _getWhiteboardWindow()?.ShowBoardTimer(expandSetup: false);
+        }
+
         SyncContextualUtilityElevation(elevate: true);
         RestackAll();
     }
 
     public void ExitFullscreenBoardScene()
     {
+        var board = _getWhiteboardWindow();
+        var boardTimerWasOpen = board is { IsBoardTimerVisible: true };
+        board?.CloseBoardTimer();
+
         CurrentScene = InkGlideWorkspaceScene.Desktop;
 
         SyncContextualUtilityElevation(elevate: false);
@@ -115,8 +143,15 @@ public sealed class InkGlideWindowCoordinator
             ppt.Show();
         }
 
+        // 若退出白板时计时仍在走，自动将浮卡无缝交回桌面悬浮小窗继续走秒。
+        if ((boardTimerWasOpen || _timerMiniWasVisibleBeforeBoard) && App.CurrentApp.TimerService.ShouldCarryOverAcrossScenes)
+        {
+            App.CurrentApp.ShowTimerMiniWindow();
+        }
+
         _toolbarWasVisibleBeforeBoard = false;
         _pptControlsWasVisibleBeforeBoard = false;
+        _timerMiniWasVisibleBeforeBoard = false;
 
         RestackAll();
     }
@@ -155,6 +190,7 @@ public sealed class InkGlideWindowCoordinator
             AddWindowIfVisible(_getSettingsWindow());
             AddWindowIfVisible(_getFRandomSettingsWindow?.Invoke());
             AddWindowIfVisible(_getFRandomMainWindow());
+            AddWindowIfVisible(_getTimerMainWindow?.Invoke());
 
             // Tier 2: 全屏白板/展台舞台，强制确保桌面悬浮栏不残留显示
             var toolbar = _getToolbarWindow();
@@ -166,6 +202,8 @@ public sealed class InkGlideWindowCoordinator
         }
         else
         {
+            AddWindowIfVisible(_getTimerMiniWindow?.Invoke());
+
             // Tier 3: 桌面悬浮控件（二级弹层 > 主悬浮栏 > PPT 翻页控件）
             var toolbar = _getToolbarWindow();
             AddIfVisible(toolbar?.ActiveFlyoutHwnd ?? nint.Zero);
@@ -204,6 +242,19 @@ public sealed class InkGlideWindowCoordinator
         {
             frandom.Topmost = elevate;
             var h = frandom.TryGetPlatformHandle()?.Handle ?? nint.Zero;
+            if (h != nint.Zero && !elevate)
+            {
+                Win32WindowHelper.SetWindowPos(
+                    h,
+                    Win32WindowHelper.HwndNoTopMost,
+                    0, 0, 0, 0,
+                    Win32WindowHelper.SwpNoMove | Win32WindowHelper.SwpNoSize | Win32WindowHelper.SwpNoActivate);
+            }
+        }
+        if (_getTimerMainWindow?.Invoke() is { IsVisible: true } timerMain)
+        {
+            timerMain.Topmost = elevate;
+            var h = timerMain.TryGetPlatformHandle()?.Handle ?? nint.Zero;
             if (h != nint.Zero && !elevate)
             {
                 Win32WindowHelper.SetWindowPos(

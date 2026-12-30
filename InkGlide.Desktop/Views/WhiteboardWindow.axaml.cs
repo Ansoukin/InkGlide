@@ -158,6 +158,11 @@ public sealed partial class WhiteboardWindow : Window
             App.CurrentApp.FabricBus.LatestLessons?.CurrentSubjectName);
 
         _booth = new BoothSessionManager(settings);
+        BoardTimerHost.PopOutMainRequested += () =>
+        {
+            BoardTimerHost.CloseInBoard();
+            App.CurrentApp.ShowTimerMainWindow(startFullScreen: false);
+        };
         // 展台批注默认启用高对比朱红笔，便于在黑灰底与白底试卷上醒目标记
         _booth.LiveInkSession.ActiveTool = CanvasWorkTool.Pen;
         _booth.LiveInkSession.ActiveColorArgb = 0xFFE53935;
@@ -807,6 +812,7 @@ public sealed partial class WhiteboardWindow : Window
         PerspectiveActionBar.Background = new SolidColorBrush(_useLightBarTheme ? Color.Parse("#F5F8FAFC") : Color.Parse("#F0202227"));
         PerspectiveActionBar.BorderBrush = new SolidColorBrush(Color.FromArgb(128, PopupAccentBorder.R, PopupAccentBorder.G, PopupAccentBorder.B));
         PerspectiveHintText.Foreground = new SolidColorBrush(_useLightBarTheme ? BarLightFg : BarDarkFg);
+        BoardTimerHost.ApplyBoardTheme(_useLightBarTheme);
         RebuildSelectionActionBar();
 
         foreach (var tile in _allTiles)
@@ -1539,6 +1545,16 @@ public sealed partial class WhiteboardWindow : Window
             e.Handled = true;
         }
     }
+
+    public bool IsBoardTimerVisible => BoardTimerHost.IsVisible;
+
+    public void ShowBoardTimer(bool expandSetup)
+    {
+        BoardTimerHost.ApplyBoardTheme(_useLightBarTheme);
+        BoardTimerHost.OpenInBoard(expandSetup);
+    }
+
+    public void CloseBoardTimer() => BoardTimerHost.CloseInBoard();
 
     public void ExitToDesktop() => OnExitWhiteboardClick();
 

@@ -54,6 +54,7 @@ public sealed partial class App : Application
     public FRandomSecurityService FRandomSecurity { get; private set; } = null!;
     public FRandomSpeechService FRandomSpeech { get; private set; } = null!;
     public FRandomCoordinatorService FRandomCoordinator { get; private set; } = null!;
+    public ClassroomTimerService TimerService { get; private set; } = null!;
     public PptLinkCoordinator PptCoordinator { get; private set; } = null!;
     public PptPlaybackHistoryStore PptPlaybackHistory { get; private set; } = null!;
     public DrawpadBlockerService DrawpadBlocker { get; private set; } = null!;
@@ -77,6 +78,8 @@ public sealed partial class App : Application
     private FRandomSettingsWindow? _frandomSettingsWindow;
     private FRandomResultOverlayWindow? _frandomResultOverlay;
     private FRandomMiniFloatWindow? _frandomMiniFloat;
+    private TimerMainWindow? _timerMainWindow;
+    private TimerMiniWindow? _timerMiniWindow;
     private DevBuildWatermarkWindow? _devWatermarkWindow;
     private CrashWindow? _activeCrashWindow;
     private UiHangWatchdogService? _hangWatchdog;
@@ -280,13 +283,16 @@ public sealed partial class App : Application
             getFRandomResultOverlay: () => _frandomResultOverlay,
             getNotificationToastHwnd: () => Notifications.ActiveToastHwnd,
             getDevWatermarkWindow: () => _devWatermarkWindow,
-            getFRandomSettingsWindow: () => _frandomSettingsWindow);
+            getFRandomSettingsWindow: () => _frandomSettingsWindow,
+            getTimerMainWindow: () => _timerMainWindow,
+            getTimerMiniWindow: () => _timerMiniWindow);
 
         FRandomStore = new FRandomStoreService(Paths, SettingsService);
         FRandomStore.LoadAllAsync().GetAwaiter().GetResult();
         FRandomSecurity = new FRandomSecurityService(Paths, SettingsService, FabricBus);
         FRandomSpeech = new FRandomSpeechService(SettingsService, FabricBus);
         FRandomCoordinator = new FRandomCoordinatorService(SettingsService, FabricBus, FRandomStore, FRandomSpeech);
+        TimerService = new ClassroomTimerService();
 
         // 三级零插件 PPT/WPS 协调器：联机时优先通过 Fabric Bus 复用宿主前台窗口探测，离线自动退回本地 Win32
         PptPlaybackHistory = new PptPlaybackHistoryStore(Paths.DataDirectory);
@@ -1135,6 +1141,12 @@ public sealed partial class App : Application
 
     public void ShowFRandomWindow(string? tabId = null)
     {
+        if (string.Equals(tabId, "timer", StringComparison.OrdinalIgnoreCase))
+        {
+            ShowTimer();
+            return;
+        }
+
         if (_frandomMainWindow is null)
         {
             _frandomMainWindow = new FRandomMainWindow(tabId ?? "rollcall");
@@ -1142,6 +1154,66 @@ public sealed partial class App : Application
         }
 
         _frandomMainWindow.ShowZeroFlash(tabId);
+    }
+
+    public void ShowTimer(bool preferMini = false)
+    {
+        if (WindowCoordinator.IsFullscreenBoardActive && _whiteboardWindow is not null)
+        {
+            _whiteboardWindow.ShowBoardTimer(expandSetup: !TimerService.IsRunning);
+            return;
+        }
+
+        if (preferMini)
+        {
+            ShowTimerMiniWindow();
+        }
+        else
+        {
+            ShowTimerMainWindow(startFullScreen: false);
+        }
+    }
+
+    public void ShowTimerMainWindow(bool startFullScreen = false)
+    {
+        _timerMiniWindow?.HideSilently();
+        if (_timerMainWindow is null)
+        {
+            _timerMainWindow = new TimerMainWindow();
+            _timerMainWindow.Closed += (_, _) => _timerMainWindow = null;
+        }
+
+        _timerMainWindow.ShowZeroFlash(startFullScreen);
+    }
+
+    public void ShowTimerMiniWindow()
+    {
+        if (WindowCoordinator.IsFullscreenBoardActive && _whiteboardWindow is not null)
+        {
+            _whiteboardWindow.ShowBoardTimer(expandSetup: false);
+            return;
+        }
+
+        if (_timerMiniWindow is null)
+        {
+            _timerMiniWindow = new TimerMiniWindow();
+            _timerMiniWindow.Closed += (_, _) => _timerMiniWindow = null;
+        }
+
+        _timerMiniWindow.ShowZeroFlash();
+    }
+
+    public void StartCountdownFromExternal(int seconds, bool autoStart = true)
+    {
+        TimerService.StartExternalCountdown(seconds, autoStart);
+        if (WindowCoordinator.IsFullscreenBoardActive && _whiteboardWindow is not null)
+        {
+            _whiteboardWindow.ShowBoardTimer(expandSetup: false);
+        }
+        else
+        {
+            ShowTimerMiniWindow();
+        }
     }
 
     public void ShowFRandomSettingsWindow(string? initialPageId = null)
@@ -1445,11 +1517,7 @@ public sealed partial class App : Application
             case InkGlideCapabilitiesCatalog.CapTimerStart:
             {
                 var seconds = TryReadIntArg(request.ArgsJson, "seconds", 300);
-                Dispatcher.UIThread.Post(() =>
-                {
-                    ShowFRandomWindow("timer");
-                    _frandomMainWindow?.StartCountdownFromExternal(seconds);
-                });
+                Dispatcher.UIThread.Post(() => StartCountdownFromExternal(seconds, autoStart: true));
                 return new SuiteActionInvokeResponse(true);
             }
 
@@ -1629,7 +1697,7 @@ public sealed partial class App : Application
         classroomMenu.Items.Add(CreateTrayItem("课堂点名", FluentIcons.PeopleRegular, () => ShowFRandomWindow("rollcall")));
         classroomMenu.Items.Add(CreateTrayItem("单次闪抽", FluentIcons.SparkleRegular, () => _ = TriggerQuickPickAsync(1)));
         classroomMenu.Items.Add(CreateTrayItem("FRandom 设置", FluentIcons.OptionsRegular, () => ShowFRandomSettingsWindow("basic")));
-        classroomMenu.Items.Add(CreateTrayItem("课堂计时器", FluentIcons.TimerRegular, () => ShowFRandomWindow("timer")));
+        classroomMenu.Items.Add(CreateTrayItem("课堂计时器", FluentIcons.TimerFilled, () => ShowTimer()));
         classroomMenu.Items.Add(new NativeMenuItemSeparator());
         classroomMenu.Items.Add(CreateTrayItem("区域 / 全屏截屏", FluentIcons.ScreenshotRegular, () => StartScreenCapture()));
         classroomMenu.Items.Add(CreateTrayItem("冻结当前屏幕", FluentIcons.WeatherSnowflakeRegular, () => ToggleScreenFreeze()));

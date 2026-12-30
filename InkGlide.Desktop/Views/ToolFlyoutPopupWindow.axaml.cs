@@ -732,7 +732,7 @@ public sealed partial class ToolFlyoutPopupWindow : Window
         var grid = new UniformGrid { Columns = 3 };
         (string Title, string IconPath, Action Action)[] tools =
         [
-            ("计时器", BoardVectorIcons.MenuTimer, () => App.CurrentApp.ShowFRandomWindow("timer")),
+            ("计时器", BoardVectorIcons.MenuTimer, () => App.CurrentApp.ShowTimer()),
             ("随机抽", BoardVectorIcons.MenuRandomDraw, () => App.CurrentApp.ShowFRandomWindow("rollcall")),
             ("单次抽", BoardVectorIcons.MenuSingleDraw, () => _ = App.CurrentApp.TriggerQuickPickAsync(1)),
             ("保存", BoardVectorIcons.MenuSave, () => App.CurrentApp.SaveDesktopAnnotationUInk()),

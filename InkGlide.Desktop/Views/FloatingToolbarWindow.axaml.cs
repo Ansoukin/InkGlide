@@ -2153,7 +2153,7 @@ public sealed partial class FloatingToolbarWindow : Window
 
             case "timer":
                 CloseSecondaryPopup();
-                App.CurrentApp.ShowFRandomWindow("timer");
+                App.CurrentApp.ShowTimer();
                 break;
 
             case "more":
@@ -2775,7 +2775,7 @@ public sealed partial class FloatingToolbarWindow : Window
                 App.CurrentApp.ShowFRandomWindow("rollcall");
                 break;
             case "timer":
-                App.CurrentApp.ShowFRandomWindow("timer");
+                App.CurrentApp.ShowTimer();
                 break;
             case "screenshot":
                 App.CurrentApp.StartScreenCapture();

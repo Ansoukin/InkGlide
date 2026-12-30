@@ -76,14 +76,6 @@ public sealed partial class FRandomMainWindow : FAAppWindow
     private Button? _activeStartButton;
     private TextBlock? _activeCountSummaryText;
 
-    // 临时倒计时迷你窗兼容引用（待独立计时器专项改造后迁移）
-    private TimerMiniWindow? _fallbackTimerMini;
-    private DispatcherTimer? _fallbackTimerTick;
-    private TimeSpan _fallbackTotal = TimeSpan.FromMinutes(5);
-    private TimeSpan _fallbackRemaining = TimeSpan.FromMinutes(5);
-    private DateTimeOffset _fallbackEndUtc;
-    private bool _fallbackRunning;
-
     private InkGlideSettings CurrentSettings => App.CurrentApp.SettingsService.Current;
     private FRandomStoreService Store => App.CurrentApp.FRandomStore;
     private FRandomCoordinatorService Coordinator => App.CurrentApp.FRandomCoordinator;
@@ -129,8 +121,6 @@ public sealed partial class FRandomMainWindow : FAAppWindow
         {
             CancelRollingIfActive();
             _infoBarHideTimer.Stop();
-            _fallbackTimerTick?.Stop();
-            _fallbackTimerMini?.Close();
             Coordinator.CourseLinkageNotified -= OnCourseLinkageNotified;
             Store.DataChanged -= OnStoreDataChanged;
             App.CurrentApp.SettingsService.SettingsChanged -= OnSettingsChanged;
@@ -149,7 +139,7 @@ public sealed partial class FRandomMainWindow : FAAppWindow
     {
         if (string.Equals(targetTabId, "timer", StringComparison.OrdinalIgnoreCase))
         {
-            StartCountdownFromExternal(300, autoStart: false);
+            App.CurrentApp.ShowTimer();
             return;
         }
 
@@ -214,75 +204,6 @@ public sealed partial class FRandomMainWindow : FAAppWindow
             await App.CurrentApp.FabricBus.ReportRuntimeStatesAsync(frandomOpen: true);
             await Coordinator.RefreshHostClockOffsetAsync();
         }, DispatcherPriority.Loaded);
-    }
-
-    public void StartCountdownFromExternal(int durationSeconds, bool autoStart = true)
-    {
-        _fallbackTotal = TimeSpan.FromSeconds(Math.Clamp(durationSeconds, 5, 36000));
-        _fallbackRemaining = _fallbackTotal;
-        _fallbackEndUtc = DateTimeOffset.UtcNow + _fallbackRemaining;
-        _fallbackRunning = autoStart;
-
-        if (_fallbackTimerMini is null)
-        {
-            _fallbackTimerMini = new TimerMiniWindow();
-            _fallbackTimerMini.RestoreRequested += () => ShowZeroFlash("rollcall");
-            _fallbackTimerMini.ToggleRunRequested += () =>
-            {
-                if (_fallbackRunning)
-                {
-                    _fallbackRunning = false;
-                }
-                else
-                {
-                    if (_fallbackRemaining <= TimeSpan.Zero) _fallbackRemaining = _fallbackTotal;
-                    _fallbackEndUtc = DateTimeOffset.UtcNow + _fallbackRemaining;
-                    _fallbackRunning = true;
-                }
-            };
-            _fallbackTimerMini.ResetRequested += () =>
-            {
-                _fallbackRunning = false;
-                _fallbackRemaining = _fallbackTotal;
-            };
-            _fallbackTimerMini.Closed += (_, _) => _fallbackTimerMini = null;
-        }
-
-        if (_fallbackTimerTick is null)
-        {
-            _fallbackTimerTick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
-            _fallbackTimerTick.Tick += (_, _) =>
-            {
-                if (_fallbackRunning)
-                {
-                    var left = _fallbackEndUtc - DateTimeOffset.UtcNow;
-                    if (left <= TimeSpan.Zero)
-                    {
-                        _fallbackRunning = false;
-                        _fallbackRemaining = TimeSpan.Zero;
-                        _ = Coordinator.NotifyTimerFinishedAsync("课堂倒计时");
-                    }
-                    else
-                    {
-                        _fallbackRemaining = left;
-                    }
-                }
-
-                if (_fallbackTimerMini is { IsVisible: true })
-                {
-                    var pct = _fallbackTotal.TotalSeconds > 0
-                        ? Math.Clamp(_fallbackRemaining.TotalSeconds / _fallbackTotal.TotalSeconds * 100.0, 0, 100)
-                        : 0;
-                    var text = _fallbackRemaining.TotalHours >= 1
-                        ? $"{(int)_fallbackRemaining.TotalHours:D2}:{_fallbackRemaining.Minutes:D2}:{_fallbackRemaining.Seconds:D2}"
-                        : $"{(int)_fallbackRemaining.TotalMinutes:D2}:{_fallbackRemaining.Seconds:D2}";
-                    _fallbackTimerMini.UpdateDisplay("倒计时", text, _fallbackRunning, Coordinator.IsHostClockSynced, pct);
-                }
-            };
-            _fallbackTimerTick.Start();
-        }
-
-        _fallbackTimerMini.ShowZeroFlash();
     }
 
     public void SelectPage(string pageId)

@@ -128,7 +128,7 @@ public sealed partial class FRandomMiniFloatWindow : Window
         "rollCall" => ("打开课堂点名", FluentIcons.PeopleRegular, () => App.CurrentApp.ShowFRandomWindow("rollcall")),
         "lottery" => ("打开课堂抽奖", FluentIcons.GiftRegular, () => App.CurrentApp.ShowFRandomWindow("lottery")),
         "randomNum" => ("抽取数字", FluentIcons.NumberSymbolRegular, () => App.CurrentApp.ShowFRandomWindow("randomnum")),
-        "timer" => ("打开课堂计时器", FluentIcons.TimerRegular, () => App.CurrentApp.ShowFRandomWindow("timer")),
+        "timer" => ("打开课堂计时器", FluentIcons.TimerFilled, () => App.CurrentApp.ShowTimer()),
         _ => null
     };
 

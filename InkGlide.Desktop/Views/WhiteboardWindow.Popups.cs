@@ -1124,7 +1124,7 @@ public sealed partial class WhiteboardWindow
         var grid = new UniformGrid { Columns = 3 };
         (string Title, string IconPath, Action Click)[] tools =
         [
-            ("计时器", BoardVectorIcons.MenuTimer, () => { CloseActivePopup(); App.CurrentApp.ShowFRandomWindow("timer"); }),
+            ("计时器", BoardVectorIcons.MenuTimer, () => { CloseActivePopup(); ShowBoardTimer(expandSetup: !App.CurrentApp.TimerService.IsRunning); }),
             ("随机抽", BoardVectorIcons.MenuRandomDraw, () => { CloseActivePopup(); App.CurrentApp.ShowFRandomWindow("rollcall"); }),
             ("单次抽", BoardVectorIcons.MenuSingleDraw, () => { CloseActivePopup(); _ = App.CurrentApp.TriggerQuickPickAsync(1); }),
             ("保存", BoardVectorIcons.MenuSave, () => { SaveUInk(); CloseActivePopup(); }),
