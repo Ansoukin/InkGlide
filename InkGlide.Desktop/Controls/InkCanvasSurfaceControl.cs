@@ -45,6 +45,7 @@ public sealed class InkCanvasSurfaceControl : Control, IDisposable
     public bool DrawOpaqueBackground { get; set; }
     public SKColor? CustomBackdropColor { get; set; }
     public bool AllowViewportPanZoom { get; set; } = true;
+    public bool AllowTwoFingerTouchGestures { get; set; } = true;
     public bool IsRoamingMode { get; set; }
     public bool IsCanvasFrozen { get; set; }
     public Func<(SKBitmap? Bitmap, bool Owned)>? CustomBackgroundProvider { get; set; }
@@ -135,7 +136,7 @@ public sealed class InkCanvasSurfaceControl : Control, IDisposable
             var anyTwoFingerGesture = settings.TwoFingerTranslateEnabled ||
                                       settings.TwoFingerZoomEnabled ||
                                       settings.TwoFingerRotateEnabled;
-            if (AllowViewportPanZoom && !settings.MultiTouchWriteEnabled && anyTwoFingerGesture && _activeTouchPoints.Count == 2)
+            if ((AllowViewportPanZoom || AllowTwoFingerTouchGestures) && !settings.MultiTouchWriteEnabled && anyTwoFingerGesture && _activeTouchPoints.Count == 2)
             {
                 _pressedPointers.Clear();
                 _session.CancelActivePointers();

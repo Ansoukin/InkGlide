@@ -72,6 +72,15 @@ public sealed partial class NotificationToastWindow : Window
             RebuildCountdownRingGeometry();
             PositionToast();
         };
+        Opened += (_, _) =>
+        {
+            var handle = TryGetPlatformHandle()?.Handle ?? nint.Zero;
+            if (handle != nint.Zero)
+            {
+                Win32InteropExtensions.SetNoActivateToolWindow(handle);
+            }
+        };
+
         ActualThemeVariantChanged += (_, _) => ApplyVisualTheme();
 
         Closed += async (_, _) =>
@@ -133,7 +142,8 @@ public sealed partial class NotificationToastWindow : Window
         ApplyVisualTheme();
         CountdownRingPath.IsVisible = !sticky;
 
-        Opacity = 0;
+        Opacity = 1.0;
+        ToastRootContainer.Opacity = 0.0;
         _enterScale.ScaleX = 0.88;
         _enterScale.ScaleY = 0.88;
         _enterSlide.Y = _placedAtBottom ? 20.0 : -20.0;
@@ -158,6 +168,11 @@ public sealed partial class NotificationToastWindow : Window
                     SuiteWindowRole.SuiteUtilityOverlay,
                     isOpaqueFullscreen: false,
                     activate: false);
+                Win32WindowHelper.SetWindowPos(
+                    handle,
+                    Win32WindowHelper.HwndTopMost,
+                    0, 0, 0, 0,
+                    Win32WindowHelper.SwpNoMove | Win32WindowHelper.SwpNoSize | Win32WindowHelper.SwpNoActivate | Win32WindowHelper.SwpShowWindow);
             }
 
             if (showGen != _showGeneration || !IsVisible)
@@ -249,7 +264,7 @@ public sealed partial class NotificationToastWindow : Window
             _enterScale.ScaleX = scale;
             _enterScale.ScaleY = scale;
             _enterSlide.Y = (_placedAtBottom ? 14.0 : -14.0) * eased;
-            Opacity = Math.Clamp(1.0 - eased, 0.0, 1.0);
+            ToastRootContainer.Opacity = Math.Clamp(1.0 - eased, 0.0, 1.0);
 
             if (_exitProgress >= 1.0)
             {
@@ -273,7 +288,7 @@ public sealed partial class NotificationToastWindow : Window
             _enterScale.ScaleX = scale;
             _enterScale.ScaleY = scale;
             _enterSlide.Y = (_placedAtBottom ? 20.0 : -20.0) * (1.0 - eased);
-            Opacity = Math.Clamp(Math.Sin(_enterProgress * Math.PI * 0.5) * 1.15, 0.0, 1.0);
+            ToastRootContainer.Opacity = Math.Clamp(Math.Sin(_enterProgress * Math.PI * 0.5) * 1.15, 0.0, 1.0);
         }
 
         if (!_sticky && !_isHovering)
@@ -427,7 +442,9 @@ public sealed partial class NotificationToastWindow : Window
         if (screen is null) return;
 
         var scale = screen.Scaling;
-        var wa = screen.WorkingArea;
+        var useFullBounds = App.CurrentApp.WindowCoordinator.IsFullscreenBoardActive ||
+                            App.CurrentApp.PptCoordinator.IsSlideshowActive;
+        var wa = useFullBounds ? screen.Bounds : screen.WorkingArea;
         var w = Bounds.Width > 1 ? Bounds.Width : DesiredSize.Width;
         var h = Bounds.Height > 1 ? Bounds.Height : DesiredSize.Height;
         if (w < 200) w = 320;

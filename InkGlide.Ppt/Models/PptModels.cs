@@ -38,6 +38,12 @@ public sealed record PptSlideshowState(
     public PptPageKey PageKey => new(Math.Max(1, CurrentPosition), SlideId);
 }
 
+public sealed record PptOpenPresentationInfo(
+    string PresentationName,
+    int TotalSlides,
+    int CurrentSlidePosition,
+    bool IsWps);
+
 /// <summary>
 /// 前台窗口证据抽象，用于第 3 级窗口兜底在联机时优先复用 Fabric Bus 宿主窗口探测。
 /// </summary>
@@ -67,6 +73,16 @@ public interface IPptLinkProvider : IDisposable
     bool TryEndSlideshow();
 
     bool TryTakeoverNativeAnnotation();
+
+    bool TryExportSlideThumbnail(int slidePosition, string outputPngPath, int widthPx, int heightPx) => false;
+
+    bool TryProbeOpenPresentation(out PptOpenPresentationInfo info)
+    {
+        info = new PptOpenPresentationInfo(string.Empty, 0, 0, false);
+        return false;
+    }
+
+    bool TryGoToEditSlide(int slidePosition) => false;
 
     void ReleaseComResources();
 }

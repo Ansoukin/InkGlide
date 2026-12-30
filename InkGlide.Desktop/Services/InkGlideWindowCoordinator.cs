@@ -27,6 +27,7 @@ public sealed class InkGlideWindowCoordinator
     private readonly Func<FloatingToolbarWindow?> _getToolbarWindow;
     private readonly Func<WhiteboardWindow?> _getWhiteboardWindow;
     private readonly Func<PptControlsOverlayWindow?> _getPptControlsWindow;
+    private readonly Func<PptResumeDialogWindow?> _getPptResumeDialog;
     private readonly Func<SettingsWindow?> _getSettingsWindow;
     private readonly Func<FRandomMainWindow?> _getFRandomMainWindow;
     private readonly Func<FRandomMiniFloatWindow?> _getFRandomMiniFloat;
@@ -43,6 +44,7 @@ public sealed class InkGlideWindowCoordinator
         Func<FloatingToolbarWindow?> getToolbarWindow,
         Func<WhiteboardWindow?> getWhiteboardWindow,
         Func<PptControlsOverlayWindow?> getPptControlsWindow,
+        Func<PptResumeDialogWindow?> getPptResumeDialog,
         Func<SettingsWindow?> getSettingsWindow,
         Func<FRandomMainWindow?> getFRandomMainWindow,
         Func<FRandomMiniFloatWindow?> getFRandomMiniFloat,
@@ -53,6 +55,7 @@ public sealed class InkGlideWindowCoordinator
         _getToolbarWindow = getToolbarWindow;
         _getWhiteboardWindow = getWhiteboardWindow;
         _getPptControlsWindow = getPptControlsWindow;
+        _getPptResumeDialog = getPptResumeDialog;
         _getSettingsWindow = getSettingsWindow;
         _getFRandomMainWindow = getFRandomMainWindow;
         _getFRandomMiniFloat = getFRandomMiniFloat;
@@ -82,6 +85,7 @@ public sealed class InkGlideWindowCoordinator
         {
             ppt.Hide();
         }
+        _getPptResumeDialog()?.DismissSilently();
 
         SyncContextualUtilityElevation(elevate: true);
         RestackAll();
@@ -133,7 +137,8 @@ public sealed class InkGlideWindowCoordinator
         // Tier 5: 系统级提醒胶囊
         AddIfVisible(_getNotificationToastHwnd());
 
-        // Tier 4: 高优先级浮窗与全屏场景下被提升的工具窗口
+        // Tier 4: 高优先级浮窗、确认对话框与全屏场景下被提升的工具窗口
+        AddWindowIfVisible(_getPptResumeDialog());
         AddWindowIfVisible(_getFRandomResultOverlay());
         AddWindowIfVisible(_getFRandomMiniFloat());
 

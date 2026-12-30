@@ -4,6 +4,7 @@
         Title="InkGlide 工具面板"
         WindowDecorations="None"
         ShowInTaskbar="False"
+        ShowActivated="False"
         CanResize="False"
         Topmost="True"
         Focusable="False"

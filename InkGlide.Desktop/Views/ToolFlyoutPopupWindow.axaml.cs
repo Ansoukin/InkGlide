@@ -21,7 +21,8 @@ public enum ToolFlyoutKind
     Pen = 0,
     Eraser = 1,
     Shapes = 2,
-    More = 3
+    More = 3,
+    Gesture = 4
 }
 
 public sealed partial class ToolFlyoutPopupWindow : Window
@@ -197,8 +198,8 @@ public sealed partial class ToolFlyoutPopupWindow : Window
         if (screen is null) return;
         var wa = screen.WorkingArea;
         var scale = screen.Scaling;
-        var myW = Math.Max(310, (int)Math.Ceiling(Bounds.Width * scale));
-        var myH = Math.Max(220, (int)Math.Ceiling(Bounds.Height * scale));
+        var myW = Math.Max(190, (int)Math.Ceiling(Bounds.Width * scale));
+        var myH = Math.Max(160, (int)Math.Ceiling(Bounds.Height * scale));
         var gap = (int)Math.Round(10 * scale);
         var anchorCenterX = anchorPx.X + anchorPx.Width / 2;
         var anchorCenterY = anchorPx.Y + anchorPx.Height / 2;
@@ -265,6 +266,7 @@ public sealed partial class ToolFlyoutPopupWindow : Window
         CardRoot.MinWidth = kind switch
         {
             ToolFlyoutKind.More => 186,
+            ToolFlyoutKind.Gesture => 226,
             ToolFlyoutKind.Shapes => 600,
             _ => 292
         };
@@ -290,6 +292,11 @@ public sealed partial class ToolFlyoutPopupWindow : Window
             case ToolFlyoutKind.More:
                 HeaderTitleText.Text = "更多功能";
                 BuildMorePanel();
+                break;
+
+            case ToolFlyoutKind.Gesture:
+                HeaderTitleText.Text = "手势";
+                BuildGesturePanel();
                 break;
         }
     }
@@ -777,6 +784,137 @@ public sealed partial class ToolFlyoutPopupWindow : Window
             grid.Children.Add(btn);
         }
         BodyHost.Children.Add(grid);
+    }
+
+    private void BuildGesturePanel()
+    {
+        var s = App.CurrentApp.SettingsService.Current;
+        var panel = new StackPanel { Spacing = 4, Margin = new Thickness(4, 2) };
+
+        panel.Children.Add(CreateGestureSwitchRow(
+            BoardVectorIcons.Gesture,
+            "多指书写",
+            s.MultiTouchWriteEnabled,
+            v =>
+            {
+                var clone = App.CurrentApp.SettingsService.Current.Clone();
+                clone.MultiTouchWriteEnabled = v;
+                if (v)
+                {
+                    clone.TwoFingerTranslateEnabled = false;
+                    clone.TwoFingerZoomEnabled = false;
+                    clone.TwoFingerRotateEnabled = false;
+                    clone.TwoFingerPanZoom = false;
+                }
+                _ = App.CurrentApp.SettingsService.SaveAsync(
+                    clone,
+                    ["ink.multiTouchWriteEnabled", "ink.gestures.twoFingerTranslate", "ink.gestures.twoFingerZoom", "ink.gestures.twoFingerRotate", "ink.gestures.twoFingerPanZoom"]);
+                ToolVisualStateChanged?.Invoke();
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (_currentKind == ToolFlyoutKind.Gesture && IsVisible && !_animClosing)
+                    {
+                        RebuildContent(ToolFlyoutKind.Gesture);
+                    }
+                });
+            }));
+
+        panel.Children.Add(CreateGestureSwitchRow(
+            BoardVectorIcons.Roaming,
+            "双指移动",
+            s.TwoFingerTranslateEnabled,
+            v => SaveTwoFingerGestureOption(m => m.TwoFingerTranslateEnabled = v, "ink.gestures.twoFingerTranslate", v)));
+
+        panel.Children.Add(CreateGestureSwitchRow(
+            FluentIcons.ZoomInFilled,
+            "双指缩放",
+            s.TwoFingerZoomEnabled,
+            v => SaveTwoFingerGestureOption(m => m.TwoFingerZoomEnabled = v, "ink.gestures.twoFingerZoom", v),
+            isFontIcon: true));
+
+        panel.Children.Add(CreateGestureSwitchRow(
+            BoardVectorIcons.BoothRotate,
+            "双指旋转",
+            s.TwoFingerRotateEnabled,
+            v => SaveTwoFingerGestureOption(m => m.TwoFingerRotateEnabled = v, "ink.gestures.twoFingerRotate", v)));
+
+        BodyHost.Children.Add(panel);
+    }
+
+    private void SaveTwoFingerGestureOption(Action<InkGlideSettings> mutator, string changedKey, bool enabled)
+    {
+        var clone = App.CurrentApp.SettingsService.Current.Clone();
+        mutator(clone);
+        if (enabled)
+        {
+            clone.MultiTouchWriteEnabled = false;
+        }
+        clone.TwoFingerPanZoom = clone.TwoFingerTranslateEnabled || clone.TwoFingerZoomEnabled || clone.TwoFingerRotateEnabled;
+
+        _ = App.CurrentApp.SettingsService.SaveAsync(
+            clone,
+            [changedKey, "ink.multiTouchWriteEnabled", "ink.gestures.twoFingerPanZoom"]);
+        ToolVisualStateChanged?.Invoke();
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_currentKind == ToolFlyoutKind.Gesture && IsVisible && !_animClosing)
+            {
+                RebuildContent(ToolFlyoutKind.Gesture);
+            }
+        });
+    }
+
+    private Grid CreateGestureSwitchRow(
+        string iconDataOrGlyph,
+        string label,
+        bool isChecked,
+        Action<bool> onChanged,
+        bool isFontIcon = false)
+    {
+        var row = new Grid
+        {
+            ColumnDefinitions = ColumnDefinitions.Parse("22,*,Auto"),
+            Margin = new Thickness(4, 2)
+        };
+
+        var fg = ResolvePrimaryBrush();
+        Control iconControl = isFontIcon
+            ? new TextBlock
+            {
+                Text = iconDataOrGlyph,
+                FontFamily = SuiteUiResources.FluentIconsFontFamily,
+                FontSize = 17,
+                Foreground = fg,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+            : BoardVectorIcons.CreateIcon(iconDataOrGlyph, 18, fg);
+        row.Children.Add(iconControl);
+
+        var title = new TextBlock
+        {
+            Text = label,
+            FontSize = 13,
+            Foreground = fg,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(8, 0, 14, 0)
+        };
+        Grid.SetColumn(title, 1);
+        row.Children.Add(title);
+
+        var toggle = new ToggleSwitch
+        {
+            IsChecked = isChecked,
+            OnContent = "",
+            OffContent = "",
+            MinWidth = 0,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        toggle.IsCheckedChanged += (_, _) => onChanged(toggle.IsChecked == true);
+        Grid.SetColumn(toggle, 2);
+        row.Children.Add(toggle);
+
+        return row;
     }
 
     private Button CreateSelectableTileButton(bool isSelected, Thickness margin, Thickness padding, Control content)

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using ClassIsland.Suite.Protocol.Models;
 using Microsoft.Win32;
@@ -143,7 +144,139 @@ public static class Win32WindowHelper
     public static extern bool IsWindowVisible(nint hWnd);
 
     [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsIconic(nint hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern nint GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(nint hWnd, out uint lpdwProcessId);
+
+    private delegate bool EnumWindowsProc(nint hWnd, nint lParam);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, nint lParam);
+
+    public static bool TryGetActivePresentationHostWindowRect(out Win32Rect hostRect)
+    {
+        hostRect = default;
+
+        static bool IsPresentationProcess(nint hwnd)
+        {
+            if (hwnd == nint.Zero || !IsWindowVisible(hwnd) || IsIconic(hwnd)) return false;
+            _ = GetWindowThreadProcessId(hwnd, out var pid);
+            if (pid == 0) return false;
+            try
+            {
+                using var proc = Process.GetProcessById((int)pid);
+                var name = proc.ProcessName;
+                return string.Equals(name, "POWERPNT", StringComparison.OrdinalIgnoreCase) ||
+                       string.Equals(name, "wpp", StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        var fg = GetForegroundWindow();
+        if (IsPresentationProcess(fg) && GetWindowRect(fg, out var fgRect) &&
+            fgRect.Right - fgRect.Left >= 400 && fgRect.Bottom - fgRect.Top >= 300)
+        {
+            hostRect = fgRect;
+            return true;
+        }
+
+        Win32Rect bestRect = default;
+        long bestArea = 0;
+        EnumWindows((hwnd, _) =>
+        {
+            if (!IsPresentationProcess(hwnd)) return true;
+            if (!GetWindowRect(hwnd, out var r)) return true;
+            var w = r.Right - r.Left;
+            var h = r.Bottom - r.Top;
+            if (w < 400 || h < 300) return true;
+            var area = (long)w * h;
+            if (area > bestArea)
+            {
+                bestArea = area;
+                bestRect = r;
+            }
+            return true;
+        }, nint.Zero);
+
+        if (bestArea > 0)
+        {
+            hostRect = bestRect;
+            return true;
+        }
+
+        return false;
+    }
+
+    [DllImport("user32.dll")]
     public static extern bool ShowWindow(nint hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    private static extern int SetWindowRgn(nint hWnd, nint hRgn, [MarshalAs(UnmanagedType.Bool)] bool bRedraw);
+
+    [DllImport("gdi32.dll")]
+    private static extern nint CreateRectRgn(int nLeftRect, int nTopRect, int nRightRect, int nBottomRect);
+
+    [DllImport("gdi32.dll")]
+    private static extern int CombineRgn(nint hrgnDest, nint hrgnSrc1, nint hrgnSrc2, int fnCombineMode);
+
+    [DllImport("gdi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeleteObject(nint hObject);
+
+    /// <summary>
+    /// 通过 Win32 SetWindowRgn 仅保留指定窗口局部像素矩形集合作为有效命中与合成区域，
+    /// 使矩形之外的透明区域在跨进程场景（PowerPoint / 桌面 / 任务栏）中也能彻底点击穿透。
+    /// </summary>
+    public static void SetWindowRegionRects(nint hwnd, IReadOnlyList<(int Left, int Top, int Right, int Bottom)> localRects)
+    {
+        if (hwnd == nint.Zero) return;
+
+        const int rgnOr = 2;
+        nint combined = nint.Zero;
+
+        for (var i = 0; i < localRects.Count; i++)
+        {
+            var r = localRects[i];
+            if (r.Right <= r.Left || r.Bottom <= r.Top) continue;
+            var part = CreateRectRgn(r.Left, r.Top, r.Right, r.Bottom);
+            if (part == nint.Zero) continue;
+
+            if (combined == nint.Zero)
+            {
+                combined = part;
+            }
+            else
+            {
+                CombineRgn(combined, combined, part, rgnOr);
+                DeleteObject(part);
+            }
+        }
+
+        if (combined == nint.Zero)
+        {
+            combined = CreateRectRgn(0, 0, 0, 0);
+        }
+
+        if (SetWindowRgn(hwnd, combined, true) == 0 && combined != nint.Zero)
+        {
+            DeleteObject(combined);
+        }
+    }
+
+    public static void ClearWindowRegion(nint hwnd)
+    {
+        if (hwnd == nint.Zero) return;
+        _ = SetWindowRgn(hwnd, nint.Zero, true);
+    }
 
     [DllImport("user32.dll")]
     private static extern int GetSystemMetrics(int nIndex);

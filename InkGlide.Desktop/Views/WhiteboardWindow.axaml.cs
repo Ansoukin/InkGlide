@@ -864,8 +864,21 @@ public sealed partial class WhiteboardWindow : Window
             UpdatePageSide("right", $"{cur}/{total}", hasPrev, true, nextLabel: isLastPage ? "新页面" : "下一页");
         }
 
+        var liveSettings = App.CurrentApp.SettingsService.Current;
+        var anyGestureActive = liveSettings.MultiTouchWriteEnabled ||
+                               liveSettings.TwoFingerTranslateEnabled ||
+                               liveSettings.TwoFingerZoomEnabled ||
+                               liveSettings.TwoFingerRotateEnabled;
+
         SetTileState("booth", false, true);
-        SetTileState("gesture", _activePopup == BoardPopupKind.Gesture, true);
+        SetTileState("gesture", anyGestureActive || _activePopup == BoardPopupKind.Gesture, true);
+        if (_tileMap.TryGetValue("gesture", out var gestureTile) && gestureTile.VectorIcon is not null)
+        {
+            IBrush gestureFg = gestureTile.IsSelected
+                ? Brushes.White
+                : new SolidColorBrush(_useLightBarTheme ? BarLightFg : BarDarkFg);
+            BoardVectorIcons.SetGestureIconState(gestureTile.VectorIcon, anyGestureActive, gestureFg);
+        }
         SetTileState("background", _activePopup == BoardPopupKind.Background, !_isBoothMode);
         SetTileState("select", !_surface.IsRoamingMode && session.ActiveTool is CanvasWorkTool.Select or CanvasWorkTool.Lasso, true);
         SetTileState("pen", !_surface.IsRoamingMode && session.ActiveTool == CanvasWorkTool.Pen, true);

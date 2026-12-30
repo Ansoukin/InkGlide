@@ -884,37 +884,91 @@ public sealed partial class SettingsWindow
             s.PptOnSlideshowEndInkAction.ToString(),
             val => SaveSetting("ppt.onSlideshowEndInkAction", m => m.PptOnSlideshowEndInkAction = Enum.Parse<PptEndInkAction>(val))));
 
-        host.Children.Add(CreateSectionHeader("双侧翻页悬浮按钮"));
+        host.Children.Add(CreateSectionHeader("四方位翻页条外观与交互"));
 
-        host.Children.Add(CreateToggleCard("显示屏幕底部两侧翻页按钮",
-            "放映时在左下角与右下角提供快捷翻页与页码指示。",
+        host.Children.Add(CreateToggleCard("启用底部翻页条",
+            "放映时在屏幕左下角与右下角显示横向翻页条与页码。",
             s.PptShowBottomFlipButtons, v => SaveSetting("ppt.showBottomFlipButtons", m => m.PptShowBottomFlipButtons = v)));
 
-        host.Children.Add(CreateToggleCard("显示屏幕中部两侧翻页按钮",
-            "方便站在大屏两侧讲解时顺手翻页。",
+        host.Children.Add(CreateToggleCard("显示左下角翻页条",
+            "底部左侧水平翻页与选页入口。",
+            s.PptShowLeftBottomBar, v => SaveSetting("ppt.showLeftBottomBar", m => m.PptShowLeftBottomBar = v)));
+
+        host.Children.Add(CreateToggleCard("显示右下角翻页条",
+            "底部右侧水平翻页与选页入口。",
+            s.PptShowRightBottomBar, v => SaveSetting("ppt.showRightBottomBar", m => m.PptShowRightBottomBar = v)));
+
+        host.Children.Add(CreateToggleCard("启用两侧中部翻页条",
+            "方便站在大屏左右两侧讲解时顺手上下翻页，顶部手柄支持上下拖动调高。",
             s.PptShowMiddleFlipButtons, v => SaveSetting("ppt.showMiddleFlipButtons", m => m.PptShowMiddleFlipButtons = v)));
 
-        host.Children.Add(CreateSliderCard("翻页按钮大小",
-            "按教室屏幕尺寸缩放翻页按钮。",
+        host.Children.Add(CreateToggleCard("显示左侧中部翻页条",
+            "屏幕左缘竖向翻页条。",
+            s.PptShowLeftSideBar, v => SaveSetting("ppt.showLeftSideBar", m => m.PptShowLeftSideBar = v)));
+
+        host.Children.Add(CreateToggleCard("显示右侧中部翻页条",
+            "屏幕右缘竖向翻页条。",
+            s.PptShowRightSideBar, v => SaveSetting("ppt.showRightSideBar", m => m.PptShowRightSideBar = v)));
+
+        host.Children.Add(CreateToggleCard("在翻页条中显示页码",
+            "显示「当前页 / 总页数」，点击可原地展开幻灯片缩略图选页。",
+            s.PptNavBarShowPageNumber, v => SaveSetting("ppt.navBarShowPageNumber", m => m.PptNavBarShowPageNumber = v)));
+
+        host.Children.Add(CreateToggleCard("翻页条使用深色卡片外观",
+            "强制以深灰实底呈现翻页条；关闭时跟随应用浅色/深色主题。",
+            s.PptNavBarDarkBackground, v => SaveSetting("ppt.navBarDarkBackground", m => m.PptNavBarDarkBackground = v)));
+
+        host.Children.Add(CreateSliderCard("翻页条缩放比例",
+            "按教室屏幕尺寸缩放四方位翻页条。",
             0.60, 2.00, 0.05, s.PptFlipButtonsScale, "0.00×",
             v => SaveSetting("ppt.flipButtonsScale", m => m.PptFlipButtonsScale = v)));
 
-        host.Children.Add(CreateSliderCard("翻页按钮不透明度",
-            "降低数值可减少对课件边缘文字的遮挡。",
+        host.Children.Add(CreateSliderCard("翻页条不透明度",
+            "降低数值可减少对课件边缘文字的遮挡，展开选页时自动恢复清晰。",
             0.30, 1.00, 0.05, s.PptFlipButtonsOpacity, "P0",
             v => SaveSetting("ppt.flipButtonsOpacity", m => m.PptFlipButtonsOpacity = v)));
 
-        host.Children.Add(CreateToggleCard("无操作时自动淡化翻页按钮",
+        host.Children.Add(CreateToggleCard("无操作时自动淡化翻页条",
             "几秒未点击后轻柔淡化，触碰即刻恢复清晰。",
             s.PptFlipButtonsIdleFade, v => SaveSetting("ppt.flipButtonsIdleFade", m => m.PptFlipButtonsIdleFade = v)));
 
-        host.Children.Add(CreateToggleCard("长按翻页按钮弹出选页器",
-            "长按页码区域可一键跳至任意幻灯片。",
+        host.Children.Add(CreateToggleCard("点击页码原地展开选页与缩略图预览",
+            "从当前翻页条卡片内直接展开幻灯片列表，一键跳转至任意页。",
             s.PptLongPressFlipJumpPage, v => SaveSetting("ppt.longPressFlipJumpPage", m => m.PptLongPressFlipJumpPage = v)));
+
+        host.Children.Add(CreateToggleCard("长按翻页按钮连续翻页",
+            "按住上一页或下一页不放时自动连续翻阅长课件。",
+            s.PptNavBarLongPressContinuousFlip, v => SaveSetting("ppt.navBarLongPressContinuousFlip", m => m.PptNavBarLongPressContinuousFlip = v)));
+
+        host.Children.Add(CreateToggleCard("记忆两侧翻页条拖动高度",
+            "保存手动拖动调整后的左右翻页条垂直位置。",
+            s.PptFlipButtonsRememberPos, v => SaveSetting("ppt.flipButtonsRememberPos", m => m.PptFlipButtonsRememberPos = v)));
+
+        host.Children.Add(CreateToggleCard("记住上次放映页码并提示跳转",
+            "再次放映同一份课件时自动询问是否跳回上次讲解到的页码。",
+            s.PptRememberLastPage, v => SaveSetting("ppt.rememberLastPage", m => m.PptRememberLastPage = v)));
+
+        host.Children.Add(CreateToggleCard("进入放映时弹出顶部轻提示",
+            "首次识别到幻灯片进入全屏放映时显示简短胶囊提醒。",
+            s.PptShowSlideshowEntryToast, v => SaveSetting("ppt.showSlideshowEntryToast", m => m.PptShowSlideshowEntryToast = v)));
 
         host.Children.Add(CreateToggleCard("支持屏幕左右滑动翻页",
             "鼠标模式下在画面左右轻滑即可切换幻灯片（默认关闭防误触）。",
             s.PptTouchSwipeFlipEnabled, v => SaveSetting("ppt.touchSwipeFlipEnabled", m => m.PptTouchSwipeFlipEnabled = v)));
+
+        var resetSidePosBtn = new Button { Content = "恢复居中", Padding = new Thickness(14, 6) };
+        resetSidePosBtn.Click += (_, _) =>
+        {
+            SaveSetting("ppt.leftSideOffsetY", m =>
+            {
+                m.PptLeftSideOffsetY = 0;
+                m.PptRightSideOffsetY = 0;
+            });
+            _ = App.CurrentApp.Notifications.NotifyAsync("已恢复两侧翻页条居中位置", severity: Services.InkGlideNotificationSeverity.Success, durationMs: 2200);
+        };
+        host.Children.Add(CreateActionCard("重置两侧翻页条高度",
+            "将左右中部翻页条一键恢复至屏幕垂直居中位置。",
+            resetSidePosBtn));
     }
 
     // 课堂点名与计时

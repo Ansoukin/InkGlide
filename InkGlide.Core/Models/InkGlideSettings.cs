@@ -434,6 +434,39 @@ public sealed class InkGlideSettings
     [JsonPropertyName("ppt.showMiddleFlipButtons")]
     public bool PptShowMiddleFlipButtons { get; set; } = true;
 
+    [JsonPropertyName("ppt.showLeftBottomBar")]
+    public bool PptShowLeftBottomBar { get; set; } = true;
+
+    [JsonPropertyName("ppt.showRightBottomBar")]
+    public bool PptShowRightBottomBar { get; set; } = true;
+
+    [JsonPropertyName("ppt.showLeftSideBar")]
+    public bool PptShowLeftSideBar { get; set; } = true;
+
+    [JsonPropertyName("ppt.showRightSideBar")]
+    public bool PptShowRightSideBar { get; set; } = true;
+
+    [JsonPropertyName("ppt.navBarShowPageNumber")]
+    public bool PptNavBarShowPageNumber { get; set; } = true;
+
+    [JsonPropertyName("ppt.navBarDarkBackground")]
+    public bool PptNavBarDarkBackground { get; set; }
+
+    [JsonPropertyName("ppt.navBarLongPressContinuousFlip")]
+    public bool PptNavBarLongPressContinuousFlip { get; set; } = true;
+
+    [JsonPropertyName("ppt.showSlideshowEntryToast")]
+    public bool PptShowSlideshowEntryToast { get; set; } = true;
+
+    [JsonPropertyName("ppt.rememberLastPage")]
+    public bool PptRememberLastPage { get; set; } = true;
+
+    [JsonPropertyName("ppt.leftSideOffsetY")]
+    public double PptLeftSideOffsetY { get; set; }
+
+    [JsonPropertyName("ppt.rightSideOffsetY")]
+    public double PptRightSideOffsetY { get; set; }
+
     [JsonPropertyName("ppt.flipButtonsScale")]
     public double PptFlipButtonsScale { get; set; } = 1.0;
 

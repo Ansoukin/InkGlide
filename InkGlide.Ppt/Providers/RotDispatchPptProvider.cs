@@ -204,6 +204,168 @@ internal static class LateBoundPptComHelper
             SafeRelease(windows);
         }
     }
+
+    public static bool TryExportSlideThumbnail(object app, int slidePosition, string outputPngPath, int widthPx, int heightPx)
+    {
+        if (slidePosition <= 0 || string.IsNullOrWhiteSpace(outputPngPath))
+        {
+            return false;
+        }
+
+        object? windows = null;
+        object? activeWindow = null;
+        object? presentation = null;
+        object? slides = null;
+        object? slide = null;
+        try
+        {
+            windows = GetProperty(app, "SlideShowWindows");
+            if (windows is null) return false;
+            var count = Convert.ToInt32(GetProperty(windows, "Count") ?? 0);
+            if (count <= 0) return false;
+
+            activeWindow = InvokeMethod(windows, "Item", 1);
+            if (activeWindow is null) return false;
+            presentation = GetProperty(activeWindow, "Presentation");
+            if (presentation is null) return false;
+            slides = GetProperty(presentation, "Slides");
+            if (slides is null) return false;
+
+            var total = Convert.ToInt32(GetProperty(slides, "Count") ?? 0);
+            if (slidePosition > total) return false;
+
+            slide = InvokeMethod(slides, "Item", slidePosition);
+            if (slide is null) return false;
+
+            var dir = Path.GetDirectoryName(outputPngPath);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            InvokeMethod(slide, "Export", outputPngPath, "PNG", Math.Max(80, widthPx), Math.Max(45, heightPx));
+            return File.Exists(outputPngPath);
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            SafeRelease(slide);
+            SafeRelease(slides);
+            SafeRelease(presentation);
+            SafeRelease(activeWindow);
+            SafeRelease(windows);
+        }
+    }
+
+    public static bool TryReadOpenPresentationFromApplication(
+        object app,
+        bool isWps,
+        out PptOpenPresentationInfo info)
+    {
+        info = new PptOpenPresentationInfo(string.Empty, 0, 0, isWps);
+        object? presentation = null;
+        object? slides = null;
+        object? activeWindow = null;
+        object? view = null;
+        object? slide = null;
+        try
+        {
+            presentation = GetProperty(app, "ActivePresentation");
+            if (presentation is null) return false;
+
+            var name = GetProperty(presentation, "Name")?.ToString() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(name)) return false;
+
+            slides = GetProperty(presentation, "Slides");
+            if (slides is null) return false;
+            var total = Convert.ToInt32(GetProperty(slides, "Count") ?? 0);
+            if (total <= 0) return false;
+
+            var currentPos = 1;
+            activeWindow = GetProperty(app, "ActiveWindow");
+            if (activeWindow is not null)
+            {
+                view = GetProperty(activeWindow, "View");
+                if (view is not null)
+                {
+                    slide = GetProperty(view, "Slide");
+                    if (slide is not null)
+                    {
+                        var idxObj = GetProperty(slide, "SlideIndex");
+                        if (idxObj is not null)
+                        {
+                            var idx = Convert.ToInt32(idxObj);
+                            if (idx > 0) currentPos = idx;
+                        }
+                    }
+                }
+            }
+
+            info = new PptOpenPresentationInfo(name, total, currentPos, isWps);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            SafeRelease(slide);
+            SafeRelease(view);
+            SafeRelease(activeWindow);
+            SafeRelease(slides);
+            SafeRelease(presentation);
+        }
+    }
+
+    public static bool TryGoToEditViewSlide(object app, int slidePosition)
+    {
+        var target = Math.Max(1, slidePosition);
+        if (TryExecuteViewCommand(app, v => InvokeMethod(v, "GotoSlide", target)))
+        {
+            return true;
+        }
+
+        object? presentation = null;
+        object? windows = null;
+        object? window = null;
+        object? view = null;
+        try
+        {
+            presentation = GetProperty(app, "ActivePresentation");
+            if (presentation is not null)
+            {
+                windows = GetProperty(presentation, "Windows");
+                if (windows is not null && Convert.ToInt32(GetProperty(windows, "Count") ?? 0) >= 1)
+                {
+                    window = InvokeMethod(windows, "Item", 1);
+                }
+            }
+
+            window ??= GetProperty(app, "ActiveWindow");
+            if (window is null) return false;
+
+            view = GetProperty(window, "View");
+            if (view is null) return false;
+
+            InvokeMethod(view, "GotoSlide", target);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            SafeRelease(view);
+            SafeRelease(window);
+            SafeRelease(windows);
+            SafeRelease(presentation);
+        }
+    }
 }
 
 /// <summary>
@@ -253,7 +415,7 @@ public sealed class RotDispatchPptProvider : IPptLinkProvider
             ReleaseComResources();
         }
 
-        if (!TryAcquireBestApplicationFromRot(out var app, out var isWps))
+        if (!TryAcquireBestApplicationFromRot(requireSlideshow: true, out var app, out var isWps))
         {
             return false;
         }
@@ -295,6 +457,61 @@ public sealed class RotDispatchPptProvider : IPptLinkProvider
         LateBoundPptComHelper.TryExecuteViewCommand(_cachedApp, v =>
             LateBoundPptComHelper.SetProperty(v, "PointerType", LateBoundPptComHelper.PpSlideShowPointerArrow));
 
+    public bool TryExportSlideThumbnail(int slidePosition, string outputPngPath, int widthPx, int heightPx) =>
+        _cachedApp is not null &&
+        LateBoundPptComHelper.TryExportSlideThumbnail(_cachedApp, slidePosition, outputPngPath, widthPx, heightPx);
+
+    public bool TryProbeOpenPresentation(out PptOpenPresentationInfo info)
+    {
+        info = new PptOpenPresentationInfo(string.Empty, 0, 0, false);
+        if (!LateBoundPptComHelper.HasRunningPresentationHostProcess(out _))
+        {
+            return false;
+        }
+
+        if (_cachedApp is not null &&
+            LateBoundPptComHelper.TryReadOpenPresentationFromApplication(_cachedApp, _cachedIsWps, out info))
+        {
+            return true;
+        }
+
+        if (!TryAcquireBestApplicationFromRot(requireSlideshow: false, out var app, out var isWps))
+        {
+            return false;
+        }
+
+        try
+        {
+            return LateBoundPptComHelper.TryReadOpenPresentationFromApplication(app, isWps, out info);
+        }
+        finally
+        {
+            LateBoundPptComHelper.SafeRelease(app);
+        }
+    }
+
+    public bool TryGoToEditSlide(int slidePosition)
+    {
+        if (_cachedApp is not null && LateBoundPptComHelper.TryGoToEditViewSlide(_cachedApp, slidePosition))
+        {
+            return true;
+        }
+
+        if (!TryAcquireBestApplicationFromRot(requireSlideshow: false, out var app, out _))
+        {
+            return false;
+        }
+
+        try
+        {
+            return LateBoundPptComHelper.TryGoToEditViewSlide(app, slidePosition);
+        }
+        finally
+        {
+            LateBoundPptComHelper.SafeRelease(app);
+        }
+    }
+
     public void ReleaseComResources()
     {
         _eventConnection?.Dispose();
@@ -306,7 +523,7 @@ public sealed class RotDispatchPptProvider : IPptLinkProvider
 
     public void Dispose() => ReleaseComResources();
 
-    private static bool TryAcquireBestApplicationFromRot(out object bestApp, out bool bestIsWps)
+    private static bool TryAcquireBestApplicationFromRot(bool requireSlideshow, out object bestApp, out bool bestIsWps)
     {
         bestApp = null!;
         bestIsWps = false;
@@ -402,7 +619,8 @@ public sealed class RotDispatchPptProvider : IPptLinkProvider
                 }
             }
 
-            if (winnerApp is not null && winnerScore >= 100)
+            var minScore = requireSlideshow ? 100 : 5;
+            if (winnerApp is not null && winnerScore >= minScore)
             {
                 bestApp = winnerApp;
                 bestIsWps = winnerIsWps;
@@ -513,6 +731,86 @@ public sealed class ActiveObjectComPptProvider : IPptLinkProvider
         _cachedApp is not null &&
         LateBoundPptComHelper.TryExecuteViewCommand(_cachedApp, v =>
             LateBoundPptComHelper.SetProperty(v, "PointerType", LateBoundPptComHelper.PpSlideShowPointerArrow));
+
+    public bool TryExportSlideThumbnail(int slidePosition, string outputPngPath, int widthPx, int heightPx) =>
+        _cachedApp is not null &&
+        LateBoundPptComHelper.TryExportSlideThumbnail(_cachedApp, slidePosition, outputPngPath, widthPx, heightPx);
+
+    public bool TryProbeOpenPresentation(out PptOpenPresentationInfo info)
+    {
+        info = new PptOpenPresentationInfo(string.Empty, 0, 0, false);
+        if (!LateBoundPptComHelper.HasRunningPresentationHostProcess(out var hasWps))
+        {
+            return false;
+        }
+
+        if (_cachedApp is not null &&
+            LateBoundPptComHelper.TryReadOpenPresentationFromApplication(_cachedApp, _cachedIsWps, out info))
+        {
+            return true;
+        }
+
+        var progIds = hasWps
+            ? new[] { ("kwpp.Application", true), ("PowerPoint.Application", false) }
+            : new[] { ("PowerPoint.Application", false), ("kwpp.Application", true) };
+
+        foreach (var (progId, isWps) in progIds)
+        {
+            if (TryGetActiveComObject(progId, out var app) && app is not null)
+            {
+                try
+                {
+                    if (LateBoundPptComHelper.TryReadOpenPresentationFromApplication(app, isWps, out info))
+                    {
+                        return true;
+                    }
+                }
+                finally
+                {
+                    LateBoundPptComHelper.SafeRelease(app);
+                }
+            }
+        }
+
+        return false;
+    }
+
+    public bool TryGoToEditSlide(int slidePosition)
+    {
+        if (_cachedApp is not null && LateBoundPptComHelper.TryGoToEditViewSlide(_cachedApp, slidePosition))
+        {
+            return true;
+        }
+
+        if (!LateBoundPptComHelper.HasRunningPresentationHostProcess(out var hasWps))
+        {
+            return false;
+        }
+
+        var progIds = hasWps
+            ? new[] { ("kwpp.Application", true), ("PowerPoint.Application", false) }
+            : new[] { ("PowerPoint.Application", false), ("kwpp.Application", true) };
+
+        foreach (var (progId, _) in progIds)
+        {
+            if (TryGetActiveComObject(progId, out var app) && app is not null)
+            {
+                try
+                {
+                    if (LateBoundPptComHelper.TryGoToEditViewSlide(app, slidePosition))
+                    {
+                        return true;
+                    }
+                }
+                finally
+                {
+                    LateBoundPptComHelper.SafeRelease(app);
+                }
+            }
+        }
+
+        return false;
+    }
 
     public void ReleaseComResources()
     {

@@ -5,6 +5,8 @@
         Title="InkGlide 悬浮栏"
         WindowDecorations="None"
         ShowInTaskbar="False"
+        ShowActivated="False"
+        Focusable="False"
         CanResize="False"
         Topmost="True"
         TransparencyLevelHint="Transparent"

@@ -1,0 +1,159 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="InkGlide.Desktop.Controls.PptNavBarControl">
+    <Border Name="OuterOpacityHost" Background="Transparent" Padding="10">
+        <LayoutTransformControl Name="ScaleHost">
+            <Border Name="RootBorder"
+                    CornerRadius="8"
+                    BorderThickness="1"
+                    Background="#FFF4F4F5"
+                    BorderBrush="#FFA1A1AA"
+                    BoxShadow="0 6 18 0 #44000000, 0 1 4 0 #24000000">
+                <DockPanel Name="LayoutRoot" LastChildFill="True">
+                    <Border Name="PreviewPanel"
+                            IsVisible="False"
+                            Background="Transparent"
+                            Padding="8,8,8,6">
+                        <DockPanel LastChildFill="True">
+                            <Grid DockPanel.Dock="Top"
+                                  ColumnDefinitions="*,Auto"
+                                  Margin="4,0,2,6">
+                                <TextBlock Name="PreviewHeaderText"
+                                           Text="选择幻灯片"
+                                           FontSize="12"
+                                           FontWeight="SemiBold"
+                                           TextTrimming="CharacterEllipsis"
+                                           VerticalAlignment="Center" />
+                                <Border Name="PreviewCloseBtn"
+                                        Grid.Column="1"
+                                        Width="24"
+                                        Height="24"
+                                        CornerRadius="6"
+                                        Background="Transparent"
+                                        Cursor="Hand"
+                                        PointerPressed="OnPreviewClosePressed">
+                                    <TextBlock Name="PreviewCloseGlyph"
+                                               FontSize="11"
+                                               HorizontalAlignment="Center"
+                                               VerticalAlignment="Center" />
+                                </Border>
+                            </Grid>
+
+                            <ScrollViewer Name="PreviewScrollViewer"
+                                          HorizontalScrollBarVisibility="Disabled"
+                                          VerticalScrollBarVisibility="Auto">
+                                <StackPanel Name="PreviewItemsStack" Spacing="6" />
+                            </ScrollViewer>
+                        </DockPanel>
+                    </Border>
+
+                    <StackPanel Name="ButtonRow"
+                                Orientation="Horizontal"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center">
+                        <Border Name="SideDragHandle"
+                                IsVisible="False"
+                                Height="16"
+                                Background="Transparent"
+                                Cursor="SizeNorthSouth"
+                                PointerPressed="OnDragHandlePointerPressed"
+                                PointerMoved="OnDragHandlePointerMoved"
+                                PointerReleased="OnDragHandlePointerReleased">
+                            <Border Name="SideDragPill"
+                                    Width="22"
+                                    Height="3.5"
+                                    CornerRadius="2"
+                                    Opacity="0.42"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center" />
+                        </Border>
+
+                        <Border Name="PreviousButtonBorder"
+                                Width="50"
+                                Height="50"
+                                Background="Transparent"
+                                Cursor="Hand"
+                                PointerPressed="OnPrevPointerPressed"
+                                PointerReleased="OnPrevPointerReleased"
+                                PointerExited="OnPrevPointerExited">
+                            <Grid>
+                                <Border Name="PreviousFeedbackBorder"
+                                        Margin="3"
+                                        CornerRadius="6"
+                                        Opacity="0"
+                                        IsHitTestVisible="False" />
+                                <Path Name="PreviousArrowPath"
+                                      Width="26"
+                                      Height="26"
+                                      Stretch="Uniform"
+                                      HorizontalAlignment="Center"
+                                      VerticalAlignment="Center"
+                                      IsHitTestVisible="False" />
+                            </Grid>
+                        </Border>
+
+                        <Border Name="PageButtonBorder"
+                                MinWidth="50"
+                                MinHeight="50"
+                                Background="Transparent"
+                                Cursor="Hand"
+                                PointerPressed="OnPagePointerPressed"
+                                PointerReleased="OnPagePointerReleased"
+                                PointerExited="OnPagePointerExited">
+                            <Grid>
+                                <Border Name="PageFeedbackBorder"
+                                        Margin="2,3"
+                                        CornerRadius="6"
+                                        Opacity="0"
+                                        IsHitTestVisible="False" />
+                                <StackPanel Orientation="Vertical"
+                                            Spacing="0"
+                                            Margin="10,0"
+                                            HorizontalAlignment="Center"
+                                            VerticalAlignment="Center"
+                                            IsHitTestVisible="False">
+                                    <TextBlock Name="PageNowText"
+                                               Text="1"
+                                               FontSize="17"
+                                               FontWeight="Bold"
+                                               HorizontalAlignment="Center"
+                                               VerticalAlignment="Center" />
+                                    <TextBlock Name="PageTotalText"
+                                               Text="/ 1"
+                                               FontSize="10"
+                                               Opacity="0.85"
+                                               HorizontalAlignment="Center"
+                                               VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+
+                        <Border Name="NextButtonBorder"
+                                Width="50"
+                                Height="50"
+                                Background="Transparent"
+                                Cursor="Hand"
+                                PointerPressed="OnNextPointerPressed"
+                                PointerReleased="OnNextPointerReleased"
+                                PointerExited="OnNextPointerExited">
+                            <Grid>
+                                <Border Name="NextFeedbackBorder"
+                                        Margin="3"
+                                        CornerRadius="6"
+                                        Opacity="0"
+                                        IsHitTestVisible="False" />
+                                <Path Name="NextArrowPath"
+                                      Width="26"
+                                      Height="26"
+                                      Stretch="Uniform"
+                                      HorizontalAlignment="Center"
+                                      VerticalAlignment="Center"
+                                      IsHitTestVisible="False" />
+                            </Grid>
+                        </Border>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+        </LayoutTransformControl>
+    </Border>
+</UserControl>

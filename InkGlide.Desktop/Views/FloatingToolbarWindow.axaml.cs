@@ -144,6 +144,9 @@ public sealed partial class FloatingToolbarWindow : Window
     private bool _ballPointerDown;
     private bool _ballNativeDragTriggered;
     private (int X, int Y) _ballDownCursorPx;
+    private bool _isBottomEdgeWeakened;
+    private bool _isPointerInsideClassicBar;
+    private string _lastWindowRegionSig = string.Empty;
 
     private bool _isHoldingFRandom;
     private bool _quickPickRailActive;
@@ -175,12 +178,49 @@ public sealed partial class FloatingToolbarWindow : Window
         RootHost.PointerMoved += OnRootPointerMoved;
         RootHost.PointerCaptureLost += (_, _) => EndClassicDragIfNeeded();
         ClassicDragGrip.PointerCaptureLost += (_, _) => EndClassicDragIfNeeded();
+        PointerEntered += (_, _) =>
+        {
+            _isPointerInsideClassicBar = true;
+            SyncClassicEdgeWeakenOpacity();
+        };
+        PointerExited += (_, _) =>
+        {
+            _isPointerInsideClassicBar = false;
+            SyncClassicEdgeWeakenOpacity();
+        };
+        LayoutUpdated += (_, _) => UpdateWindowClickRegion();
 
         _longPressTimer.Tick += OnLongPressChargeTick;
         _radialAnimTimer.Tick += OnRadialAnimationTick;
 
         App.CurrentApp.FabricBus.ConnectionStateChanged += _ => Dispatcher.UIThread.Post(UpdateStatusIndicators);
         App.CurrentApp.ActualThemeVariantChanged += (_, _) => Dispatcher.UIThread.Post(RebuildVisualState);
+
+        Opened += (_, _) =>
+        {
+            var handle = TryGetPlatformHandle()?.Handle ?? nint.Zero;
+            if (handle != nint.Zero)
+            {
+                Win32InteropExtensions.SetNoActivateToolWindow(handle);
+            }
+        };
+
+        KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape)
+            {
+                if (_toolFlyoutWindow is { IsVisible: true })
+                {
+                    CloseSecondaryPopup();
+                    e.Handled = true;
+                }
+                else if (_isInPptSlideshow)
+                {
+                    App.CurrentApp.PptCoordinator.RequestEndSlideshow();
+                    e.Handled = true;
+                }
+            }
+        };
 
         Closed += async (_, _) =>
         {
@@ -257,9 +297,116 @@ public sealed partial class FloatingToolbarWindow : Window
 
             Opacity = EffectiveIsRadialMode() && !_isRadialExpanded
                 ? _settings.RadialIdleOpacity
-                : _settings.ToolbarOpacity;
+                : GetClassicTargetOpacity();
+            UpdateWindowClickRegion();
             App.CurrentApp.EnsureToolbarAboveAnnotationCanvas();
         }, DispatcherPriority.Loaded);
+    }
+
+    private double GetClassicTargetOpacity() =>
+        !EffectiveIsRadialMode() &&
+        _isInPptSlideshow &&
+        _isBottomEdgeWeakened &&
+        !_isPointerInsideClassicBar &&
+        !_gripPointerDown &&
+        string.Equals(GetActiveDesktopToolId(), "select", StringComparison.OrdinalIgnoreCase)
+            ? Math.Min(_settings.ToolbarOpacity, 0.48)
+            : _settings.ToolbarOpacity;
+
+    private static int GetMaxClassicWindowY(PixelRect wa, int winHpx, double dpi) =>
+        Math.Max(wa.Y + 4, wa.Bottom - winHpx + (int)Math.Round(4.0 * dpi));
+
+    private void SyncClassicEdgeWeakenOpacity()
+    {
+        if (EffectiveIsRadialMode() || !IsVisible) return;
+        Opacity = GetClassicTargetOpacity();
+    }
+
+    private void UpdateBottomEdgeWeakenState()
+    {
+        if (EffectiveIsRadialMode() || !_isInPptSlideshow)
+        {
+            _isBottomEdgeWeakened = false;
+            SyncClassicEdgeWeakenOpacity();
+            return;
+        }
+
+        var screen = Screens.Primary;
+        if (screen is null) return;
+        var wa = GetEffectiveScreenArea(screen);
+        var dpi = Math.Max(0.5, screen.Scaling);
+        var winHpx = (int)Math.Ceiling((!double.IsNaN(Height) && Height > 20 ? Height : _classicBarHeightDip + 20.0) * dpi);
+        var barBottomPx = Position.Y + winHpx - (int)Math.Round(8.0 * dpi);
+        // 停靠在屏幕最底缘时于鼠标空闲态轻柔淡化，悬停、上拉或切入书写立即恢复清晰，且始终保持整条栏完整在屏内。
+        _isBottomEdgeWeakened = barBottomPx >= wa.Bottom - (int)Math.Round(10.0 * dpi);
+        SyncClassicEdgeWeakenOpacity();
+    }
+
+    private void UpdateWindowClickRegion()
+    {
+        if (!IsVisible) return;
+        var hwnd = _cachedHwnd != nint.Zero ? _cachedHwnd : TryGetPlatformHandle()?.Handle ?? nint.Zero;
+        if (hwnd == nint.Zero || !Win32WindowHelper.GetWindowRect(hwnd, out var winRect)) return;
+
+        var winW = Math.Max(1, winRect.Right - winRect.Left);
+        var winH = Math.Max(1, winRect.Bottom - winRect.Top);
+        var dpi = Math.Max(0.5, _cachedDpiScale);
+        var rects = new List<(int Left, int Top, int Right, int Bottom)>(2);
+
+        if (EffectiveIsRadialMode())
+        {
+            if (QuickPickRailPanel.IsVisible)
+            {
+                rects.Add((0, 0, winW, winH));
+            }
+            else
+            {
+                var rDip = (_isRadialExpanded || _radialAnimProgress > 0.08)
+                    ? _radialOuterDiscDip + 16.0
+                    : _radialBallRadiusDip + 16.0;
+                var rPx = (int)Math.Ceiling(rDip * dpi);
+                var cx = winW / 2;
+                var cy = winH / 2;
+                rects.Add((Math.Max(0, cx - rPx), Math.Max(0, cy - rPx), Math.Min(winW, cx + rPx), Math.Min(winH, cy + rPx)));
+            }
+        }
+        else
+        {
+            var centerX = winW * 0.5 + _classicBarUserTransform.X * dpi;
+            var expandW = ClassicExpandClipHost.IsVisible
+                ? (_classicWidthMorphOnly
+                    ? _classicExpandCurrentWidth
+                    : double.IsInfinity(ClassicExpandClipHost.MaxWidth) ? _classicExpandFullWidth : Math.Max(0.0, ClassicExpandClipHost.MaxWidth)) + ClassicExpandClipHost.Margin.Left
+                : 0.0;
+            var totalBarW = _classicBarHeightDip + expandW;
+            if (!_classicExtentAnimActive && ClassicBarPanel.Bounds.Width > 10.0)
+            {
+                totalBarW = Math.Max(totalBarW, ClassicBarPanel.Bounds.Width);
+            }
+
+            var halfBarWpx = (int)Math.Ceiling(totalBarW * 0.5 * dpi) + 14;
+            var barBottom = Math.Min(winH, winH - (int)Math.Round(4.0 * dpi) + 12);
+            var barTop = Math.Max(0, barBottom - (int)Math.Ceiling(_classicBarHeightDip * dpi) - 22);
+            var left = Math.Max(0, (int)Math.Floor(centerX) - halfBarWpx);
+            var right = Math.Min(winW, (int)Math.Ceiling(centerX) + halfBarWpx);
+            if (right > left && barBottom > barTop)
+            {
+                rects.Add((left, barTop, right, barBottom));
+            }
+
+            if (QuickPickRailPanel.IsVisible)
+            {
+                var halfRail = (int)Math.Ceiling(76.0 * dpi);
+                rects.Add((Math.Max(0, (int)Math.Floor(centerX) - halfRail), 0, Math.Min(winW, (int)Math.Ceiling(centerX) + halfRail), Math.Max(1, barTop)));
+            }
+        }
+
+        var sig = string.Join(";", rects.Select(r => $"{r.Left},{r.Top},{r.Right},{r.Bottom}"));
+        if (!string.Equals(sig, _lastWindowRegionSig, StringComparison.Ordinal))
+        {
+            _lastWindowRegionSig = sig;
+            Win32WindowHelper.SetWindowRegionRects(hwnd, rects);
+        }
     }
 
     public bool IsScreenPointInsideInteractiveArea(int xPx, int yPx) =>
@@ -389,6 +536,9 @@ public sealed partial class FloatingToolbarWindow : Window
         else
         {
             _temporarilyForcedClassicForPpt = false;
+            _isBottomEdgeWeakened = false;
+            SyncClassicEdgeWeakenOpacity();
+            Dispatcher.UIThread.Post(ApplyPostDragSnapAndIslandAvoidance, DispatcherPriority.Render);
         }
 
         UpdateStatusIndicators();
@@ -428,6 +578,7 @@ public sealed partial class FloatingToolbarWindow : Window
     public void RefreshActiveToolVisuals()
     {
         var activeId = GetActiveDesktopToolId();
+        SyncClassicEdgeWeakenOpacity();
 
         if (EffectiveIsRadialMode())
         {
@@ -463,18 +614,35 @@ public sealed partial class FloatingToolbarWindow : Window
         var redBrush = ResolveClassicRedBrush();
         var selectedIconBrush = new SolidColorBrush(Color.Parse("#FF2563EB"));
         var isScreenFrozen = App.CurrentApp.IsScreenFrozen;
+        var liveSettings = App.CurrentApp.SettingsService.Current;
+        var anyGestureActive = liveSettings.MultiTouchWriteEnabled ||
+                               liveSettings.TwoFingerTranslateEnabled ||
+                               liveSettings.TwoFingerZoomEnabled ||
+                               liveSettings.TwoFingerRotateEnabled;
 
         ClassicTileHandle? activeTile = null;
         foreach (var (id, tile) in _classicTiles)
         {
             var isSelected = string.Equals(id, activeId, StringComparison.OrdinalIgnoreCase);
             var isFreezeLit = isScreenFrozen && string.Equals(id, "freeze", StringComparison.OrdinalIgnoreCase);
+            var isGestureTile = string.Equals(id, "gesture", StringComparison.OrdinalIgnoreCase);
+            var isGestureLit = anyGestureActive && isGestureTile;
             if (isSelected && !tile.IsSeparateCapsule) activeTile = tile;
 
             var iconBrush = tile.IsRedEmphasis
                 ? redBrush
-                : (isSelected || isFreezeLit) ? selectedIconBrush : iconFg;
-            if (tile.VectorIcon is not null) BoardVectorIcons.SetIconFill(tile.VectorIcon, iconBrush);
+                : (isSelected || isFreezeLit || isGestureLit) ? selectedIconBrush : iconFg;
+            if (tile.VectorIcon is not null)
+            {
+                if (isGestureTile)
+                {
+                    BoardVectorIcons.SetGestureIconState(tile.VectorIcon, anyGestureActive, iconBrush);
+                }
+                else
+                {
+                    BoardVectorIcons.SetIconFill(tile.VectorIcon, iconBrush);
+                }
+            }
             if (tile.GlyphIcon is not null) tile.GlyphIcon.Foreground = iconBrush;
             tile.Label.Foreground = tile.IsRedEmphasis
                 ? redBrush
@@ -711,12 +879,15 @@ public sealed partial class FloatingToolbarWindow : Window
         return Math.Clamp(desiredOffsetDip, -maxOffset, maxOffset);
     }
 
+    private PixelRect GetEffectiveScreenArea(Avalonia.Platform.Screen screen) =>
+        _isInPptSlideshow ? screen.Bounds : screen.WorkingArea;
+
     private void ConfigureClassicViewportBounds()
     {
         var screen = Screens.Primary;
         if (screen is null) return;
 
-        var wa = screen.WorkingArea;
+        var wa = GetEffectiveScreenArea(screen);
         var dpi = Math.Max(0.5, screen.Scaling);
         _cachedDpiScale = dpi;
 
@@ -750,13 +921,16 @@ public sealed partial class FloatingToolbarWindow : Window
         if (Math.Abs(Height - targetH) > 0.5) Height = targetH;
 
         var targetHpx = (int)Math.Ceiling(targetH * dpi);
-        var nextY = Math.Clamp(oldBottomPx - targetHpx, wa.Y + 4, Math.Max(wa.Y + 4, wa.Bottom - targetHpx - 4));
+        var maxBottomY = GetMaxClassicWindowY(wa, targetHpx, dpi);
+        var nextY = Math.Clamp(oldBottomPx - targetHpx, wa.Y + 4, maxBottomY);
         if (Position.X != wa.X || Math.Abs(Position.Y - nextY) > 1)
         {
             Position = new PixelPoint(wa.X, nextY);
         }
 
         _classicBarUserTransform.X = ClampClassicOffsetDip(_classicUserOffsetDip);
+        UpdateBottomEdgeWeakenState();
+        UpdateWindowClickRegion();
     }
 
     private const double ClassicTrayChromeExtraWidth = 10.0;
@@ -1859,7 +2033,7 @@ public sealed partial class FloatingToolbarWindow : Window
         "undo" => ("撤销", "撤回上一步书写或图形矫正", FluentIcons.ArrowUndoFilled),
         "redo" => ("重做", "恢复刚才撤回的操作", FluentIcons.ArrowRedoFilled),
         "freeze" => ("冻结", "定格当前屏幕画面以便批注", FluentIcons.WeatherSnowflakeFilled),
-        "gesture" => ("手势", "快捷开关双指缩放与手掌擦除", FluentIcons.TapDoubleFilled),
+        "gesture" => ("手势", "开关多指书写与双指移动、缩放、旋转手势", FluentIcons.TapDoubleFilled),
         "exitPpt" => ("退出", "结束当前 PPT/WPS 全屏放映", FluentIcons.ArrowExitFilled),
         "screenshot" => ("截屏", "区域或全屏截图并可插入白板", FluentIcons.ScreenshotFilled),
         "whiteboard" => ("白板", "切换至全屏多页自由白板", FluentIcons.WhiteboardFilled),
@@ -1948,16 +2122,13 @@ public sealed partial class FloatingToolbarWindow : Window
                 break;
 
             case "gesture":
-                CloseSecondaryPopup();
-                var clone = _settings.Clone();
-                clone.PalmEraserEnabled = !clone.PalmEraserEnabled;
-                await App.CurrentApp.SettingsService.SaveAsync(clone, ["ink.palmEraserEnabled"]);
-                break;
+                ShowDetachedFlyout(ToolFlyoutKind.Gesture, sourceControl);
+                return;
 
             case "exitPpt":
                 CloseSecondaryPopup();
                 App.CurrentApp.SwitchDesktopTool(CanvasWorkTool.Select);
-                Win32InteropExtensions.SendVirtualKey(0x1B);
+                App.CurrentApp.PptCoordinator.RequestEndSlideshow();
                 break;
 
             case "screenshot":
@@ -2575,13 +2746,14 @@ public sealed partial class FloatingToolbarWindow : Window
                 ? new SolidColorBrush(Color.FromArgb(200, accent.R, accent.G, accent.B))
                 : new SolidColorBrush(isDark ? Color.Parse("#54FFFFFF") : Color.Parse("#38000000"));
         }
+        UpdateWindowClickRegion();
     }
 
     private void ShiftInsideScreenIfNeeded()
     {
         var screen = Screens.Primary;
         if (screen is null) return;
-        var wa = screen.WorkingArea;
+        var wa = GetEffectiveScreenArea(screen);
         var scale = screen.Scaling;
         var sizePx = (int)Math.Ceiling((_radialCanvasDip + 16) * scale);
 
@@ -2946,7 +3118,7 @@ public sealed partial class FloatingToolbarWindow : Window
     {
         var screen = Screens.Primary;
         if (screen is null) return;
-        var wa = screen.WorkingArea;
+        var wa = GetEffectiveScreenArea(screen);
         var scale = screen.Scaling;
         _cachedDpiScale = Math.Max(0.5, scale);
 
@@ -2979,7 +3151,7 @@ public sealed partial class FloatingToolbarWindow : Window
     {
         var screen = Screens.Primary;
         if (screen is null) return;
-        var wa = screen.WorkingArea;
+        var wa = GetEffectiveScreenArea(screen);
         var scale = screen.Scaling;
         _cachedDpiScale = Math.Max(0.5, scale);
 
@@ -2987,15 +3159,19 @@ public sealed partial class FloatingToolbarWindow : Window
         _classicUserOffsetDip = 0.0;
         _classicBarUserTransform.X = 0.0;
         var winHpx = (int)Math.Ceiling(Height * scale);
-        var y = wa.Y + Math.Max(48, wa.Height - winHpx - (int)Math.Round(22 * scale));
+        var bottomGapDip = _isInPptSlideshow ? 10.0 : 22.0;
+        var y = wa.Y + Math.Max(48, wa.Height - winHpx - (int)Math.Round(bottomGapDip * scale));
         Position = new PixelPoint(wa.X, y);
+        _isBottomEdgeWeakened = false;
+        SyncClassicEdgeWeakenOpacity();
+        UpdateWindowClickRegion();
     }
 
     private void ApplyPostDragSnapAndIslandAvoidance()
     {
         var screen = Screens.Primary;
         if (screen is null) return;
-        var wa = screen.WorkingArea;
+        var wa = GetEffectiveScreenArea(screen);
         var scale = screen.Scaling;
         _cachedDpiScale = Math.Max(0.5, scale);
         var myW = Math.Max(64, (int)Math.Ceiling(Bounds.Width * scale));
@@ -3047,7 +3223,8 @@ public sealed partial class FloatingToolbarWindow : Window
         _classicBarUserTransform.X = _classicUserOffsetDip;
 
         var winHpx = (int)Math.Ceiling((!double.IsNaN(Height) && Height > 20 ? Height : myH / scale) * scale);
-        var y = Math.Clamp(Position.Y, wa.Y + 4, Math.Max(wa.Y + 4, wa.Bottom - winHpx - 4));
+        var maxBottomY = GetMaxClassicWindowY(wa, winHpx, scale);
+        var y = Math.Clamp(Position.Y, wa.Y + 4, maxBottomY);
 
         var islandBounds = App.CurrentApp.FabricBus.LatestIslandBounds;
         if (islandBounds is { IsVisible: true })
@@ -3064,11 +3241,13 @@ public sealed partial class FloatingToolbarWindow : Window
             if (barLeftPx < r.Right && barRightPx > r.Left && barTopPx < r.Bottom && barBottomPx > r.Top)
             {
                 var barTopOffsetInWin = Math.Max(0, winHpx - (int)Math.Round((_classicBarHeightDip + 8.0) * scale));
-                y = Math.Clamp(r.Bottom + (int)Math.Round(12 * scale) - barTopOffsetInWin, wa.Y + 4, Math.Max(wa.Y + 4, wa.Bottom - winHpx - 4));
+                y = Math.Clamp(r.Bottom + (int)Math.Round(12 * scale) - barTopOffsetInWin, wa.Y + 4, Math.Max(wa.Y + 4, maxBottomY));
             }
         }
 
         Position = new PixelPoint(wa.X, y);
+        UpdateBottomEdgeWeakenState();
+        UpdateWindowClickRegion();
     }
 
     private Color ResolveAccentColor()
@@ -3191,7 +3370,7 @@ public sealed partial class FloatingToolbarWindow : Window
 
         var screen = Screens.Primary;
         if (screen is null) return;
-        var wa = screen.WorkingArea;
+        var wa = GetEffectiveScreenArea(screen);
         var dpi = Math.Max(0.5, screen.Scaling);
         _cachedDpiScale = dpi;
 
@@ -3199,11 +3378,14 @@ public sealed partial class FloatingToolbarWindow : Window
         _classicBarUserTransform.X = _classicUserOffsetDip;
 
         var winHpx = (int)Math.Ceiling(Height * dpi);
-        var nextY = Math.Clamp(_classicDragStartWinY + dyPx, wa.Y + 4, Math.Max(wa.Y + 4, wa.Bottom - winHpx - 4));
+        var maxBottomY = GetMaxClassicWindowY(wa, winHpx, dpi);
+        var nextY = Math.Clamp(_classicDragStartWinY + dyPx, wa.Y + 4, maxBottomY);
         if (Position.X != wa.X || Position.Y != nextY)
         {
             Position = new PixelPoint(wa.X, nextY);
         }
+        UpdateBottomEdgeWeakenState();
+        UpdateWindowClickRegion();
     }
 
     private void EndClassicDragIfNeeded()

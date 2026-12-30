@@ -372,6 +372,14 @@ public sealed class CircularHitTestWindowHook : IDisposable
 
     private nint HookWndProc(nint hWnd, uint msg, nint wParam, nint lParam)
     {
+        const uint wmMouseActivate = 0x0021;
+        const int maNoActivate = 3;
+
+        if (msg == wmMouseActivate)
+        {
+            return new nint(maNoActivate);
+        }
+
         if (msg == Win32InteropExtensions.WmNcHitTest)
         {
             var (enabled, radiusPx) = _regionProvider();
@@ -430,6 +438,14 @@ public sealed class RegionHitTestWindowHook : IDisposable
 
     private nint HookWndProc(nint hWnd, uint msg, nint wParam, nint lParam)
     {
+        const uint wmMouseActivate = 0x0021;
+        const int maNoActivate = 3;
+
+        if (msg == wmMouseActivate)
+        {
+            return new nint(maNoActivate);
+        }
+
         if (msg == Win32InteropExtensions.WmNcHitTest)
         {
             var x = unchecked((short)(lParam.ToInt64() & 0xFFFF));

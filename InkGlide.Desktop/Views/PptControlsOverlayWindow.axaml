@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="using:InkGlide.Desktop.Controls"
         x:Class="InkGlide.Desktop.Views.PptControlsOverlayWindow"
         Title="InkGlide 放映翻页控件"
         WindowDecorations="None"
@@ -7,101 +8,28 @@
         Background="Transparent"
         Topmost="True"
         ShowInTaskbar="False"
+        ShowActivated="False"
         CanResize="False"
         Focusable="False">
     <Grid Name="OverlayRoot" Background="Transparent">
-        <!-- 左侧中部翻页按钮 -->
-        <StackPanel Name="LeftMiddleCluster"
-                    HorizontalAlignment="Left"
-                    VerticalAlignment="Center"
-                    Margin="12,0,0,0"
-                    Spacing="8">
-            <Button Name="LeftMidPrevBtn" Width="46" Height="56" CornerRadius="14" Background="#CC1E242C" BorderBrush="#44FFFFFF" BorderThickness="1" Foreground="White" Click="OnPrevSlideClick" />
-            <Button Name="LeftMidNextBtn" Width="46" Height="56" CornerRadius="14" Background="#CC1E242C" BorderBrush="#44FFFFFF" BorderThickness="1" Foreground="White" Click="OnNextSlideClick" />
-        </StackPanel>
+        <controls:PptNavBarControl Name="LeftSideBar"
+                                   HorizontalAlignment="Left"
+                                   VerticalAlignment="Center"
+                                   Margin="6,0,0,0" />
 
-        <!-- 右侧中部翻页按钮 -->
-        <StackPanel Name="RightMiddleCluster"
-                    HorizontalAlignment="Right"
-                    VerticalAlignment="Center"
-                    Margin="0,0,12,0"
-                    Spacing="8">
-            <Button Name="RightMidPrevBtn" Width="46" Height="56" CornerRadius="14" Background="#CC1E242C" BorderBrush="#44FFFFFF" BorderThickness="1" Foreground="White" Click="OnPrevSlideClick" />
-            <Button Name="RightMidNextBtn" Width="46" Height="56" CornerRadius="14" Background="#CC1E242C" BorderBrush="#44FFFFFF" BorderThickness="1" Foreground="White" Click="OnNextSlideClick" />
-        </StackPanel>
+        <controls:PptNavBarControl Name="RightSideBar"
+                                   HorizontalAlignment="Right"
+                                   VerticalAlignment="Center"
+                                   Margin="0,0,6,0" />
 
-        <!-- 左下角翻页与页码胶囊（长按可弹出页码速跳） -->
-        <Border Name="LeftBottomCluster"
-                HorizontalAlignment="Left"
-                VerticalAlignment="Bottom"
-                Margin="14,0,0,16"
-                Padding="6"
-                CornerRadius="14"
-                Background="#DD1E242C"
-                BorderBrush="#44FFFFFF"
-                BorderThickness="1">
-            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                <Button Name="LeftBotPrevBtn" Width="42" Height="42" CornerRadius="10" Background="Transparent" Foreground="White" Click="OnPrevSlideClick" />
-                <Button Name="LeftPagePillBtn"
-                        MinWidth="54"
-                        Height="42"
-                        Padding="8,0"
-                        CornerRadius="10"
-                        Background="#22FFFFFF"
-                        Foreground="White"
-                        Content="1 / 1"
-                        Click="OnToggleJumpPopupClick" />
-                <Button Name="LeftBotNextBtn" Width="42" Height="42" CornerRadius="10" Background="Transparent" Foreground="White" Click="OnNextSlideClick" />
-            </StackPanel>
-        </Border>
+        <controls:PptNavBarControl Name="LeftBottomBar"
+                                   HorizontalAlignment="Left"
+                                   VerticalAlignment="Bottom"
+                                   Margin="6,0,0,6" />
 
-        <!-- 右下角翻页与退出放映胶囊 -->
-        <Border Name="RightBottomCluster"
-                HorizontalAlignment="Right"
-                VerticalAlignment="Bottom"
-                Margin="0,0,14,16"
-                Padding="6"
-                CornerRadius="14"
-                Background="#DD1E242C"
-                BorderBrush="#44FFFFFF"
-                BorderThickness="1">
-            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                <Button Name="RightBotPrevBtn" Width="42" Height="42" CornerRadius="10" Background="Transparent" Foreground="White" Click="OnPrevSlideClick" />
-                <Button Name="RightPagePillBtn"
-                        MinWidth="54"
-                        Height="42"
-                        Padding="8,0"
-                        CornerRadius="10"
-                        Background="#22FFFFFF"
-                        Foreground="White"
-                        Content="1 / 1"
-                        Click="OnToggleJumpPopupClick" />
-                <Button Name="RightBotNextBtn" Width="42" Height="42" CornerRadius="10" Background="Transparent" Foreground="White" Click="OnNextSlideClick" />
-                <Button Name="EndShowBtn" Width="42" Height="42" CornerRadius="10" Background="#88B91C1C" Foreground="White" Click="OnEndShowClick" />
-            </StackPanel>
-        </Border>
-
-        <!-- 页码速跳浮窗 -->
-        <Border Name="JumpPagePopup"
-                IsVisible="False"
-                HorizontalAlignment="Center"
-                VerticalAlignment="Bottom"
-                Margin="0,0,0,86"
-                MaxWidth="520"
-                Padding="14"
-                CornerRadius="16"
-                Background="#F21A1F26"
-                BorderBrush="#66FFFFFF"
-                BorderThickness="1.2">
-            <StackPanel Spacing="10">
-                <DockPanel>
-                    <TextBlock Name="JumpPopupHeader" Text="快速跳转至指定页码" Foreground="White" FontWeight="SemiBold" FontSize="13" VerticalAlignment="Center" />
-                    <Button DockPanel.Dock="Right" Content="关闭" Padding="8,3" Click="OnCloseJumpPopupClick" />
-                </DockPanel>
-                <ScrollViewer MaxHeight="220">
-                    <WrapPanel Name="JumpButtonsWrap" />
-                </ScrollViewer>
-            </StackPanel>
-        </Border>
+        <controls:PptNavBarControl Name="RightBottomBar"
+                                   HorizontalAlignment="Right"
+                                   VerticalAlignment="Bottom"
+                                   Margin="0,0,6,6" />
     </Grid>
 </Window>

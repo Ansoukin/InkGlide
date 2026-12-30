@@ -1,0 +1,88 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="using:InkGlide.Desktop.Controls"
+        x:Class="InkGlide.Desktop.Views.PptResumeDialogWindow"
+        Title="InkGlide"
+        WindowDecorations="None"
+        TransparencyLevelHint="Transparent"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        CanResize="False"
+        Focusable="False"
+        SizeToContent="WidthAndHeight">
+    <Border Padding="24,20,24,28" Background="Transparent">
+        <Border Name="DialogCard"
+                Width="348"
+                CornerRadius="10"
+                BorderThickness="1"
+                BoxShadow="0 16 40 0 #3C000000, 0 2 10 0 #1E000000">
+            <Grid RowDefinitions="Auto,1,Auto">
+                <Border Name="BodySurface" Padding="24,20,20,22" Background="Transparent">
+                    <StackPanel Spacing="12">
+                        <Grid ColumnDefinitions="Auto,*,Auto">
+                            <controls:BrandLogoIcon Name="HeaderBrandIcon"
+                                                    Width="20"
+                                                    Height="20"
+                                                    UseBoldSmallVariant="True"
+                                                    VerticalAlignment="Center" />
+                            <TextBlock Name="TitleText"
+                                       Grid.Column="1"
+                                       Text="InkGlide"
+                                       FontSize="18"
+                                       FontWeight="SemiBold"
+                                       Margin="10,0,8,0"
+                                       VerticalAlignment="Center" />
+                            <Button Name="CloseBtn"
+                                    Grid.Column="2"
+                                    Width="28"
+                                    Height="28"
+                                    Padding="0"
+                                    CornerRadius="6"
+                                    Background="Transparent"
+                                    BorderThickness="0"
+                                    VerticalAlignment="Center"
+                                    Click="OnCloseClick" />
+                        </Grid>
+
+                        <TextBlock Name="PromptText"
+                                   FontSize="15"
+                                   LineHeight="22"
+                                   TextWrapping="Wrap"
+                                   Margin="0,2,4,0" />
+                    </StackPanel>
+                </Border>
+
+                <Border Name="FooterDivider" Grid.Row="1" Height="1" />
+
+                <Border Name="FooterSurface" Grid.Row="2" Padding="24,15" CornerRadius="0,0,9,9">
+                    <Grid ColumnDefinitions="*,10,*">
+                        <Button Name="SecondaryBtn"
+                                Grid.Column="0"
+                                Content="否"
+                                MinHeight="36"
+                                FontSize="13.5"
+                                CornerRadius="6"
+                                HorizontalAlignment="Stretch"
+                                HorizontalContentAlignment="Center"
+                                VerticalContentAlignment="Center"
+                                Click="OnSecondaryClick" />
+                        <Button Name="PrimaryBtn"
+                                Grid.Column="2"
+                                Classes="accent"
+                                Content="是"
+                                MinHeight="36"
+                                FontSize="13.5"
+                                FontWeight="SemiBold"
+                                CornerRadius="6"
+                                HorizontalAlignment="Stretch"
+                                HorizontalContentAlignment="Center"
+                                VerticalContentAlignment="Center"
+                                Click="OnPrimaryClick" />
+                    </Grid>
+                </Border>
+            </Grid>
+        </Border>
+    </Border>
+</Window>

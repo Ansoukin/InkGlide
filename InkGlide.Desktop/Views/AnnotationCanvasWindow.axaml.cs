@@ -93,6 +93,15 @@ public sealed partial class AnnotationCanvasWindow : Window
         ActualThemeVariantChanged += (_, _) => ApplySelectionBarTheme();
         ApplySelectionBarTheme();
 
+        Opened += (_, _) =>
+        {
+            var handle = TryGetPlatformHandle()?.Handle ?? nint.Zero;
+            if (handle != nint.Zero)
+            {
+                Win32InteropExtensions.SetNoActivateToolWindow(handle);
+            }
+        };
+
         KeyDown += (_, e) =>
         {
             if (e.Key == Key.Escape)
@@ -117,6 +126,11 @@ public sealed partial class AnnotationCanvasWindow : Window
                 else if (_session.ActiveTool != CanvasWorkTool.Select)
                 {
                     App.CurrentApp.SwitchDesktopTool(CanvasWorkTool.Select);
+                    e.Handled = true;
+                }
+                else if (App.CurrentApp.PptCoordinator.IsSlideshowActive)
+                {
+                    App.CurrentApp.PptCoordinator.RequestEndSlideshow();
                     e.Handled = true;
                 }
             }

@@ -55,6 +55,7 @@ public sealed partial class App : Application
     public FRandomSpeechService FRandomSpeech { get; private set; } = null!;
     public FRandomCoordinatorService FRandomCoordinator { get; private set; } = null!;
     public PptLinkCoordinator PptCoordinator { get; private set; } = null!;
+    public PptPlaybackHistoryStore PptPlaybackHistory { get; private set; } = null!;
     public DrawpadBlockerService DrawpadBlocker { get; private set; } = null!;
     public GlobalHotkeyService GlobalHotkeys { get; private set; } = null!;
     public ILoggerFactory LoggerFactory { get; private set; } = null!;
@@ -66,6 +67,10 @@ public sealed partial class App : Application
     private FloatingToolbarWindow? _toolbarWindow;
     private WhiteboardWindow? _whiteboardWindow;
     private PptControlsOverlayWindow? _pptControlsWindow;
+    private PptResumeDialogWindow? _pptResumeDialog;
+    private string? _promptedResumeDeckKey;
+    private string? _pendingResumeDeckKey;
+    private int _pendingResumeTargetPage;
     private SettingsWindow? _settingsWindow;
     private FirstRunOobeWindow? _oobeWindow;
     private FRandomMainWindow? _frandomMainWindow;
@@ -157,6 +162,7 @@ public sealed partial class App : Application
             getToolbarWindow: () => _toolbarWindow,
             getWhiteboardWindow: () => _whiteboardWindow,
             getPptControlsWindow: () => _pptControlsWindow,
+            getPptResumeDialog: () => _pptResumeDialog,
             getSettingsWindow: () => _settingsWindow,
             getFRandomMainWindow: () => _frandomMainWindow,
             getFRandomMiniFloat: () => _frandomMiniFloat,
@@ -170,9 +176,12 @@ public sealed partial class App : Application
         FRandomCoordinator = new FRandomCoordinatorService(SettingsService, FabricBus, FRandomStore, FRandomSpeech);
 
         // 三级零插件 PPT/WPS 协调器：联机时优先通过 Fabric Bus 复用宿主前台窗口探测，离线自动退回本地 Win32
+        PptPlaybackHistory = new PptPlaybackHistoryStore(Paths.DataDirectory);
         PptCoordinator = new PptLinkCoordinator(
             () => SettingsService.Current,
             TryQueryHostForegroundEvidence);
+        PptCoordinator.PresentationOpened += OnPptPresentationOpened;
+        PptCoordinator.PresentationClosed += OnPptPresentationClosed;
         PptCoordinator.SlideshowEntered += OnPptSlideshowEntered;
         PptCoordinator.SlideshowExited += OnPptSlideshowExited;
         PptCoordinator.SlideChanged += OnPptSlideChanged;
@@ -339,9 +348,14 @@ public sealed partial class App : Application
             return true;
         }
 
+        if (_pptControlsWindow is { IsVisible: true } && _pptControlsWindow.HitTestVisibleControlsPx(xPx, yPx))
+        {
+            return true;
+        }
+
         if (IsPointInsideWindowHwnd(_toolbarWindow?.ActiveFlyoutHwnd ?? nint.Zero, xPx, yPx) ||
             IsPointInsideWindowHwnd(Notifications?.ActiveToastHwnd ?? nint.Zero, xPx, yPx) ||
-            IsPointInsideVisibleWindow(_pptControlsWindow, xPx, yPx) ||
+            IsPointInsideVisibleWindow(_pptResumeDialog, xPx, yPx) ||
             IsPointInsideVisibleWindow(_frandomMiniFloat, xPx, yPx) ||
             IsPointInsideVisibleWindow(_frandomResultOverlay, xPx, yPx) ||
             IsPointInsideVisibleWindow(_frandomMainWindow, xPx, yPx) ||
@@ -514,7 +528,7 @@ public sealed partial class App : Application
         Window?[] candidates =
         [
             _annotationWindow, _toolbarWindow, _whiteboardWindow,
-            _pptControlsWindow, _frandomMainWindow, _frandomResultOverlay, _frandomMiniFloat
+            _pptControlsWindow, _pptResumeDialog, _frandomMainWindow, _frandomResultOverlay, _frandomMiniFloat
         ];
         foreach (var w in candidates)
         {
@@ -525,6 +539,70 @@ public sealed partial class App : Application
             }
         }
         return handles;
+    }
+
+    private static string BuildPptDeckKey(string? presentationName, int totalSlides) =>
+        $"{(presentationName ?? string.Empty).Trim()}|{Math.Max(0, totalSlides)}";
+
+    private void OnPptPresentationOpened(PptOpenPresentationInfo openInfo)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!SettingsService.Current.PptRememberLastPage || openInfo.TotalSlides <= 1)
+            {
+                return;
+            }
+
+            var deckKey = BuildPptDeckKey(openInfo.PresentationName, openInfo.TotalSlides);
+            if (string.Equals(_promptedResumeDeckKey, deckKey, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            var savedLastPage = PptPlaybackHistory.TryGetLastPage(openInfo.PresentationName, openInfo.TotalSlides);
+            var pptLogger = LoggerFactory.CreateLogger("InkGlide.Ppt.Ui");
+            pptLogger.LogInformation(
+                "检测到课件打开：doc={Doc}, curPos={CurPos}/{Total}, savedLastPage={SavedPage}",
+                openInfo.PresentationName, openInfo.CurrentSlidePosition, openInfo.TotalSlides, savedLastPage);
+
+            if (savedLastPage is <= 1 || savedLastPage is null || savedLastPage > openInfo.TotalSlides)
+            {
+                return;
+            }
+
+            if (savedLastPage.Value == openInfo.CurrentSlidePosition)
+            {
+                _promptedResumeDeckKey = deckKey;
+                return;
+            }
+
+            var targetPage = savedLastPage.Value;
+            _promptedResumeDeckKey = deckKey;
+            ShowPptResumeDialog(
+                targetPage,
+                onConfirm: () =>
+                {
+                    _pendingResumeDeckKey = deckKey;
+                    _pendingResumeTargetPage = targetPage;
+                    PptCoordinator.RequestGoToEditOrSlideshowSlide(targetPage);
+                },
+                onDecline: () =>
+                {
+                    _pendingResumeDeckKey = null;
+                    _pendingResumeTargetPage = 0;
+                });
+        });
+    }
+
+    private void OnPptPresentationClosed()
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            _promptedResumeDeckKey = null;
+            _pendingResumeDeckKey = null;
+            _pendingResumeTargetPage = 0;
+            _pptResumeDialog?.DismissSilently();
+        });
     }
 
     private void OnPptSlideshowEntered(PptSlideshowState state)
@@ -541,6 +619,91 @@ public sealed partial class App : Application
             _pptControlsWindow.UpdateSlideshowState(state);
             _toolbarWindow?.SetPptSlideshowActive(true);
 
+            var docName = string.IsNullOrWhiteSpace(state.PresentationName) ? "演示文稿" : state.PresentationName;
+            var deckKey = BuildPptDeckKey(state.PresentationName, state.TotalSlides);
+            var sessionRev = state.ShowSessionRevision;
+            var savedLastPage = SettingsService.Current.PptRememberLastPage && state.TotalSlides > 1
+                ? PptPlaybackHistory.TryGetLastPage(state.PresentationName, state.TotalSlides)
+                : null;
+            var pptLogger = LoggerFactory.CreateLogger("InkGlide.Ppt.Ui");
+            pptLogger.LogInformation(
+                "进入放映联动：doc={Doc}, pos={Pos}/{Total}, savedLastPage={SavedPage}, provider={Provider}",
+                docName, state.CurrentPosition, state.TotalSlides, savedLastPage, state.ProviderName);
+
+            // 若老师在编辑态已点击同意跳转，进入从头放映（F5）时自动补跳至上次页码。
+            if (string.Equals(_pendingResumeDeckKey, deckKey, StringComparison.OrdinalIgnoreCase) &&
+                _pendingResumeTargetPage > 1 &&
+                _pendingResumeTargetPage <= state.TotalSlides)
+            {
+                var pendingTarget = _pendingResumeTargetPage;
+                _pendingResumeDeckKey = null;
+                _pendingResumeTargetPage = 0;
+                if (state.CurrentPosition != pendingTarget)
+                {
+                    PptCoordinator.RequestGoToSlide(pendingTarget);
+                }
+            }
+
+            // 延后至 PowerPoint/WPS 全屏放映窗完成层级拉升后再处理兜底续播提示并重排置顶栈。
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(550);
+                Dispatcher.UIThread.Post(() =>
+                {
+                    var cur = PptCoordinator.CurrentState;
+                    if (!cur.IsActive || cur.ShowSessionRevision != sessionRev) return;
+
+                    var curDeckKey = BuildPptDeckKey(cur.PresentationName, cur.TotalSlides);
+                    var showedResumePrompt = false;
+                    if (!string.Equals(_promptedResumeDeckKey, curDeckKey, StringComparison.OrdinalIgnoreCase) &&
+                        savedLastPage is > 1 &&
+                        savedLastPage <= cur.TotalSlides &&
+                        savedLastPage != cur.CurrentPosition)
+                    {
+                        var targetPage = savedLastPage.Value;
+                        _promptedResumeDeckKey = curDeckKey;
+                        showedResumePrompt = true;
+                        pptLogger.LogInformation("直入放映兜底触发续播对话框：targetPage={TargetPage}, curPos={CurPos}", targetPage, cur.CurrentPosition);
+                        ShowPptResumeDialog(
+                            targetPage,
+                            onConfirm: () => PptCoordinator.RequestGoToSlide(targetPage),
+                            onDecline: () => PptPlaybackHistory.RecordPage(cur.PresentationName, cur.TotalSlides, cur.CurrentPosition, flushNow: true));
+                    }
+                    else if (_pptResumeDialog is { IsVisible: true } && savedLastPage == cur.CurrentPosition)
+                    {
+                        _pptResumeDialog.DismissSilently();
+                    }
+
+                    if (!showedResumePrompt)
+                    {
+                        if (cur.CurrentPosition > 1)
+                        {
+                            PptPlaybackHistory.RecordPage(cur.PresentationName, cur.TotalSlides, cur.CurrentPosition, flushNow: false);
+                        }
+
+                        if (SettingsService.Current.PptShowSlideshowEntryToast)
+                        {
+                            _ = Notifications.NotifyAsync(
+                                $"已进入放映联动（{docName}）",
+                                $"第 {Math.Max(1, cur.CurrentPosition)} / {Math.Max(1, cur.TotalSlides)} 页 · 点击页码可快速跳页",
+                                InkGlideNotificationSeverity.Info,
+                                durationMs: 2800);
+                        }
+                    }
+
+                    WindowCoordinator.RestackAll();
+                });
+
+                await Task.Delay(450);
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (PptCoordinator.IsSlideshowActive && PptCoordinator.CurrentState.ShowSessionRevision == sessionRev)
+                    {
+                        WindowCoordinator.RestackAll();
+                    }
+                });
+            });
+
             _ = FabricBus.EmitEventAsync(InkGlideCapabilitiesCatalog.EventPptEntered);
             _ = FabricBus.ReportRuntimeStatesAsync(pptSlideshowActive: true);
         });
@@ -550,6 +713,12 @@ public sealed partial class App : Application
     {
         Dispatcher.UIThread.Post(() =>
         {
+            _pptResumeDialog?.DismissSilently();
+            if (state.CurrentPosition > 1)
+            {
+                PptPlaybackHistory.RecordPage(state.PresentationName, state.TotalSlides, state.CurrentPosition, flushNow: false);
+            }
+
             var canvas = EnsureAnnotationWindow();
             if (SettingsService.Current.PptSaveInkPerSlide)
             {
@@ -574,19 +743,50 @@ public sealed partial class App : Application
     {
         Dispatcher.UIThread.Post(() =>
         {
+            _pptResumeDialog?.DismissSilently();
+            if (SettingsService.Current.PptRememberLastPage && ended.CurrentPosition > 1)
+            {
+                PptPlaybackHistory.RecordPage(ended.PresentationName, ended.TotalSlides, ended.CurrentPosition, flushNow: true);
+            }
+
             _pptControlsWindow?.HideSlideshowControls();
             _toolbarWindow?.SetPptSlideshowActive(false);
 
             var canvas = EnsureAnnotationWindow();
             var endAction = SettingsService.Current.PptOnSlideshowEndInkAction;
-            if (endAction == PptEndInkAction.AutoSaveUInk && canvas.Session.Pages.Any(p => p.HasAnyContent))
+            var hasInk = canvas.Session.Pages.Any(p => p.HasAnyContent);
+            if (endAction == PptEndInkAction.AutoSaveUInk && hasInk)
             {
                 SaveDesktopAnnotationUInk();
                 canvas.Session.ClearCurrentPage(keepImages: false);
+                canvas.RequestImmediateRepaint();
+            }
+            else if (endAction == PptEndInkAction.PromptUser && hasInk)
+            {
+                Notifications.ShowInteractiveCard(
+                    "放映已结束，是否保存课件批注？",
+                    "可以将本节课的幻灯片批注归档为板书文件，或直接清空画布。",
+                    InkGlideNotificationSeverity.Info,
+                    primaryActionText: "保存并清空",
+                    primaryAction: () =>
+                    {
+                        SaveDesktopAnnotationUInk();
+                        canvas.Session.ClearCurrentPage(keepImages: false);
+                        canvas.RequestImmediateRepaint();
+                    },
+                    secondaryActionText: "直接清空",
+                    secondaryAction: () =>
+                    {
+                        canvas.Session.ClearCurrentPage(keepImages: false);
+                        canvas.RequestImmediateRepaint();
+                    },
+                    sticky: true,
+                    tag: "ppt-end-save");
             }
             else if (endAction == PptEndInkAction.ClearSilently)
             {
                 canvas.Session.ClearCurrentPage(keepImages: false);
+                canvas.RequestImmediateRepaint();
             }
 
             SwitchDesktopTool(CanvasWorkTool.Select);
@@ -601,8 +801,35 @@ public sealed partial class App : Application
         win.PrevSlideRequested += () => PptCoordinator.RequestPreviousSlide();
         win.NextSlideRequested += () => PptCoordinator.RequestNextSlide();
         win.GoToSlideRequested += page => PptCoordinator.RequestGoToSlide(page);
-        win.EndSlideshowRequested += () => PptCoordinator.RequestEndSlideshow();
+        win.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_pptControlsWindow, win))
+            {
+                _pptControlsWindow = null;
+            }
+        };
         return win;
+    }
+
+    private void ShowPptResumeDialog(
+        int targetPage,
+        Action onConfirm,
+        Action onDecline)
+    {
+        if (_pptResumeDialog is null)
+        {
+            var dialog = new PptResumeDialogWindow();
+            dialog.Closed += (_, _) =>
+            {
+                if (ReferenceEquals(_pptResumeDialog, dialog))
+                {
+                    _pptResumeDialog = null;
+                }
+            };
+            _pptResumeDialog = dialog;
+        }
+
+        _pptResumeDialog.ShowPrompt(targetPage, onConfirm, onDecline);
     }
 
     private void CheckCrashRecoveryBanner()
