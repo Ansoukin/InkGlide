@@ -53,6 +53,7 @@ public sealed partial class App : Application
     public FRandomStoreService FRandomStore { get; private set; } = null!;
     public FRandomSecurityService FRandomSecurity { get; private set; } = null!;
     public FRandomSpeechService FRandomSpeech { get; private set; } = null!;
+    public FRandomAudioService FRandomAudio { get; private set; } = null!;
     public FRandomCoordinatorService FRandomCoordinator { get; private set; } = null!;
     public ClassroomTimerService TimerService { get; private set; } = null!;
     public PptLinkCoordinator PptCoordinator { get; private set; } = null!;
@@ -291,7 +292,8 @@ public sealed partial class App : Application
         FRandomStore.LoadAllAsync().GetAwaiter().GetResult();
         FRandomSecurity = new FRandomSecurityService(Paths, SettingsService, FabricBus);
         FRandomSpeech = new FRandomSpeechService(SettingsService, FabricBus);
-        FRandomCoordinator = new FRandomCoordinatorService(SettingsService, FabricBus, FRandomStore, FRandomSpeech);
+        FRandomAudio = new FRandomAudioService(Paths, SettingsService);
+        FRandomCoordinator = new FRandomCoordinatorService(SettingsService, FabricBus, FRandomStore, FRandomSpeech, FRandomAudio);
         TimerService = new ClassroomTimerService();
 
         // 三级零插件 PPT/WPS 协调器：联机时优先通过 Fabric Bus 复用宿主前台窗口探测，离线自动退回本地 Win32
@@ -1848,6 +1850,7 @@ public sealed partial class App : Application
         DrawpadBlocker.Dispose();
         PptCoordinator.Dispose();
         FRandomCoordinator.Dispose();
+        FRandomAudio.Dispose();
         ZOrderManager.Dispose();
         FabricBus.DisposeAsync().AsTask().GetAwaiter().GetResult();
         DiagnosticsService.Dispose();

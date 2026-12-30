@@ -116,7 +116,7 @@ public static class SettingsNavigationCatalog
         new("ppt", 0, "PPT / WPS 放映联动与翻页按钮", "自动感知放映、点开批注即写、逐页保留墨迹与双侧翻页控件", "ppt.autoEnterPenOnExpand",
             ["误翻页", "自动画笔", "点批注直接写", "wps", "ppt", "翻页", "联动"]),
         new("frandom", 0, "FRandom 课堂点名与设置中心", "管理班级名册、抽奖奖池、公平抽选策略、结果展示、语音文案与透明校验", "frandom.randomAlgorithm",
-            ["点名", "名单", "公平", "权重", "课间", "头像", "名册", "悬浮卡", "语音", "历史", "校验", "编排", "闪抽", "精简模式"]),
+            ["点名", "名单", "公平", "权重", "课间", "头像", "名册", "悬浮卡", "语音", "历史", "闪抽", "精简模式"]),
         new("frandom", 1, "课堂计时器与校时时钟", "校时时钟、倒计时提醒与秒表毫秒读数", "frandom.timer.syncHostTime",
             ["计时器", "倒计时", "秒表", "时钟"]),
         new("window", 0, "ClassFabric 课表协同", "查看实时联机状态，管理中央控制与课表自动化联动权限", "linkage.fabricBusEnabled",

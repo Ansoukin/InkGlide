@@ -484,6 +484,7 @@ public sealed partial class FRandomMainWindow : FAAppWindow
         _isManualStopRoll = s.FRandomAnimationMode == 1;
         _rollingTargetPage = pageId;
         _manualStopSignal = _isManualStopRoll ? new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+        App.CurrentApp.FRandomAudio.StartRollingBgm();
 
         if (_activeStartButton is not null)
         {
@@ -614,6 +615,7 @@ public sealed partial class FRandomMainWindow : FAAppWindow
         }
         finally
         {
+            App.CurrentApp.FRandomAudio.StopRollingBgm();
             if (_rollSessionCts is { Token: var currentToken } && currentToken == ct)
             {
                 _isRolling = false;
@@ -783,9 +785,22 @@ public sealed partial class FRandomMainWindow : FAAppWindow
         }
     }
 
+    private bool ShouldDeferInlineRollReveal()
+    {
+        var s = CurrentSettings;
+        var useFullscreenStage = s.FRandomFullscreenOnMainWindow &&
+            s.FRandomResultDisplayMode is FRandomResultDisplayMode.FullscreenGrid or FRandomResultDisplayMode.FullscreenText;
+        return !useFullscreenStage && s.FRandomAnimationMode != 2;
+    }
+
     private void CompleteStageRollCommit(string pageId, DrawExecutionOutcome outcome)
     {
         CommitDrawResultToState(pageId, outcome);
+        App.CurrentApp.FRandomAudio.StopRollingBgm();
+        if (outcome.Entry is not null)
+        {
+            _ = Coordinator.PlayDeferredRevealAudioAndSpeechAsync(outcome.Entry, outcome.AnnouncementText);
+        }
 
         if (_activeStartButton is not null)
         {
@@ -812,6 +827,7 @@ public sealed partial class FRandomMainWindow : FAAppWindow
             _rollSessionCts = null;
         }
 
+        App.CurrentApp.FRandomAudio.StopRollingBgm();
         _manualStopSignal?.TrySetCanceled();
         _manualStopSignal = null;
         _isRolling = false;
@@ -874,8 +890,16 @@ public sealed partial class FRandomMainWindow : FAAppWindow
 
     private IBrush ResolveBrush(string resourceKey, string fallbackHex)
     {
+        var theme = ActualThemeVariant != Avalonia.Styling.ThemeVariant.Default
+            ? ActualThemeVariant
+            : (Application.Current?.ActualThemeVariant ?? Avalonia.Styling.ThemeVariant.Light);
+        if (Resources.TryGetResource(resourceKey, theme, out var ownVal) && ownVal is IBrush ownBrush)
+        {
+            return ownBrush;
+        }
+
         if (Application.Current is { } app &&
-            app.TryFindResource(resourceKey, ActualThemeVariant, out var value) &&
+            app.TryFindResource(resourceKey, theme, out var value) &&
             value is IBrush brush)
         {
             return brush;

@@ -74,14 +74,10 @@ public sealed partial class SettingsWindow : FAAppWindow
         BuildHierarchicalNavigation();
         UpdateThemeToggleIcon();
 
-        App.CurrentApp.ActualThemeVariantChanged += (_, _) => Dispatcher.UIThread.Post(UpdateThemeToggleIcon);
-        App.CurrentApp.FabricBus.ConnectionStateChanged += _ => Dispatcher.UIThread.Post(() =>
-        {
-            if (_currentPageId is "window" or "overview")
-            {
-                RenderCurrentPage();
-            }
-        });
+        ActualThemeVariantChanged += OnWindowThemeVariantChanged;
+        App.CurrentApp.ActualThemeVariantChanged += OnAppThemeVariantChanged;
+        App.CurrentApp.FabricBus.ConnectionStateChanged += OnFabricBusConnectionStateChanged;
+        App.CurrentApp.FabricBus.HostAppearanceChanged += OnHostAppearanceSynced;
 
         _telemetryTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _telemetryTimer.Tick += (_, _) => RefreshPerformanceCardIfActive();
@@ -89,10 +85,50 @@ public sealed partial class SettingsWindow : FAAppWindow
         Closed += async (_, _) =>
         {
             _telemetryTimer.Stop();
+            ActualThemeVariantChanged -= OnWindowThemeVariantChanged;
+            App.CurrentApp.ActualThemeVariantChanged -= OnAppThemeVariantChanged;
+            App.CurrentApp.FabricBus.ConnectionStateChanged -= OnFabricBusConnectionStateChanged;
+            App.CurrentApp.FabricBus.HostAppearanceChanged -= OnHostAppearanceSynced;
             await App.CurrentApp.ZOrderManager.UnregisterAsync(WindowId);
         };
 
         NavigateToPage(string.IsNullOrWhiteSpace(initialPageId) ? "overview" : initialPageId);
+    }
+
+    private void OnWindowThemeVariantChanged(object? sender, EventArgs e) => ScheduleThemeRefresh();
+
+    private void OnAppThemeVariantChanged(object? sender, EventArgs e) => ScheduleThemeRefresh();
+
+    private void OnHostAppearanceSynced(SuiteAppearanceSnapshot appearance) => ScheduleThemeRefresh();
+
+    private void OnFabricBusConnectionStateChanged(SuiteClientConnectionState _)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_currentPageId is "window" or "overview")
+            {
+                RenderCurrentPage();
+            }
+        });
+    }
+
+    private bool _themeRefreshPending;
+
+    private void ScheduleThemeRefresh()
+    {
+        if (_themeRefreshPending)
+        {
+            return;
+        }
+
+        _themeRefreshPending = true;
+        // 延迟到本轮主题资源树传播完成后再重建动态卡片，避免读到切换前的旧画刷。
+        Dispatcher.UIThread.Post(() =>
+        {
+            _themeRefreshPending = false;
+            UpdateThemeToggleIcon();
+            RenderCurrentPage();
+        }, DispatcherPriority.Background);
     }
 
     public void PresentWithContextZOrder(bool elevateAboveCanvas)
@@ -413,11 +449,46 @@ public sealed partial class SettingsWindow : FAAppWindow
         }
     };
 
+    private ThemeVariant ResolveEffectiveThemeVariant()
+    {
+        if (ActualThemeVariant != ThemeVariant.Default)
+        {
+            return ActualThemeVariant;
+        }
+
+        if (App.CurrentApp.ActualThemeVariant != ThemeVariant.Default)
+        {
+            return App.CurrentApp.ActualThemeVariant;
+        }
+
+        return ThemeVariant.Light;
+    }
+
     private IBrush ResolveBrush(string resourceKey, string fallbackHex)
     {
-        if (App.CurrentApp.TryFindResource(resourceKey, ActualThemeVariant, out var obj) && obj is IBrush brush)
+        var theme = ResolveEffectiveThemeVariant();
+        if (Resources.TryGetResource(resourceKey, theme, out var ownObj) && ownObj is IBrush ownBrush)
+        {
+            return ownBrush;
+        }
+
+        if (App.CurrentApp.TryFindResource(resourceKey, theme, out var obj) && obj is IBrush brush)
         {
             return brush;
+        }
+
+        if (theme == ThemeVariant.Dark)
+        {
+            return resourceKey switch
+            {
+                "TextFillColorSecondaryBrush" => new SolidColorBrush(Color.Parse("#C5FFFFFF")),
+                "TextFillColorTertiaryBrush" => new SolidColorBrush(Color.Parse("#8BFFFFFF")),
+                "AccentTextFillColorPrimaryBrush" => new SolidColorBrush(Color.Parse("#FF60CDFF")),
+                "AccentFillColorDefaultBrush" => new SolidColorBrush(Color.Parse("#FF60CDFF")),
+                "CardStrokeColorDefaultBrush" => new SolidColorBrush(Color.Parse("#19FFFFFF")),
+                "SubtleFillColorSecondaryBrush" => new SolidColorBrush(Color.Parse("#12FFFFFF")),
+                _ => new SolidColorBrush(Color.Parse(fallbackHex))
+            };
         }
 
         return new SolidColorBrush(Color.Parse(fallbackHex));

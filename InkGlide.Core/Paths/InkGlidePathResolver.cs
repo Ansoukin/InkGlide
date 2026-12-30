@@ -20,6 +20,7 @@ public sealed class InkGlidePathResolver
     public const string SettingsFileName = "settings.json";
     public const string ToolbarLayoutFileName = "toolbar-layout.json";
     public const string SettingsSchemaFileName = "suite-settings-schema.json";
+    public const string AppIconRelativePath = "Assets\\AppLogo.ico";
 
     public InkGlideStorageMode StorageMode { get; }
     public string AppBaseDirectory { get; }
@@ -36,6 +37,7 @@ public sealed class InkGlidePathResolver
     public string LogsDirectory { get; }
     public string CacheDirectory { get; }
     public string SettingsSchemaPath { get; }
+    public string AppIconPath { get; }
 
     public InkGlidePathResolver(
         string? customDataDir = null,
@@ -84,6 +86,7 @@ public sealed class InkGlidePathResolver
         FRandomDirectory = Path.Combine(DataDirectory, "frandom");
         DefaultBoardsDirectory = Path.Combine(DataDirectory, "boards");
         SettingsSchemaPath = Path.Combine(AppBaseDirectory, SettingsSchemaFileName);
+        AppIconPath = Path.Combine(AppBaseDirectory, AppIconRelativePath);
     }
 
     /// <summary>

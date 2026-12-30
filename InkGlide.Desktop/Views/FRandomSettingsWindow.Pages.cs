@@ -40,35 +40,20 @@ public sealed partial class FRandomSettingsWindow
             case "overview":
                 BuildOverviewPage(host);
                 break;
-            case "basic":
-                BuildBasicPage(host);
+            case "draw-experience":
+                BuildDrawExperiencePage(host);
                 break;
-            case "security":
-                BuildSecurityPage(host);
+            case "audio-text":
+                BuildAudioTextPage(host);
                 break;
-            case "verification":
-                BuildVerificationPage(host);
+            case "verification-history":
+                BuildVerificationHistoryPage(host);
                 break;
-            case "orchestration":
-                BuildOrchestrationPage(host);
+            case "security-orchestration":
+                BuildSecurityOrchestrationPage(host);
                 break;
-            case "draw-strategy":
-                BuildDrawStrategyPage(host);
-                break;
-            case "presentation":
-                BuildPresentationPage(host);
-                break;
-            case "voice-text":
-                BuildVoiceAndTextPage(host);
-                break;
-            case "quick-float":
-                BuildQuickAndFloatPage(host);
-                break;
-            case "linkage":
-                BuildLinkagePage(host);
-                break;
-            case "history-manage":
-                BuildHistoryManagePage(host);
+            default:
+                BuildOverviewPage(host);
                 break;
         }
     }
@@ -208,9 +193,35 @@ public sealed partial class FRandomSettingsWindow
                         RebuildTable();
                     };
 
+                    var nameCellContent = new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 8,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Children =
+                        {
+                            CreateAvatarCircle(captured.Name, captured.AvatarPath, 24),
+                            new TextBlock
+                            {
+                                Text = captured.Name,
+                                FontSize = 13,
+                                FontWeight = FontWeight.Medium,
+                                TextTrimming = TextTrimming.CharacterEllipsis,
+                                VerticalAlignment = VerticalAlignment.Center
+                            }
+                        }
+                    };
+                    if (!string.IsNullOrWhiteSpace(captured.CustomAudioPath) && File.Exists(captured.CustomAudioPath))
+                    {
+                        var audioBadge = CreateIconText(FluentIcons.Speaker2Regular, 12);
+                        audioBadge.Opacity = 0.65;
+                        ToolTip.SetTip(audioBadge, $"已配置专属音效：{Path.GetFileName(captured.CustomAudioPath)}");
+                        nameCellContent.Children.Add(audioBadge);
+                    }
+
                     rowGrid.Children.Add(WrapTableCell(existsCb, 0, dividerBrush, showRightBorder: true));
                     rowGrid.Children.Add(WrapTableTextCell(captured.Id, 1, dividerBrush, showRightBorder: true));
-                    rowGrid.Children.Add(WrapTableTextCell(captured.Name, 2, dividerBrush, showRightBorder: true, FontWeight.Medium));
+                    rowGrid.Children.Add(WrapTableCell(nameCellContent, 2, dividerBrush, showRightBorder: true));
                     rowGrid.Children.Add(WrapTableTextCell(captured.Gender, 3, dividerBrush, showRightBorder: true));
                     rowGrid.Children.Add(WrapTableTextCell(captured.Group, 4, dividerBrush, showRightBorder: true));
                     rowGrid.Children.Add(WrapTableTextCell(captured.Weight.ToString("0.##"), 5, dividerBrush, showRightBorder: true));
@@ -263,6 +274,9 @@ public sealed partial class FRandomSettingsWindow
 
         var btnImport = CreateBarItemButton(FluentIcons.DocumentRegular, "导入名单", () =>
             OpenRosterImportDrawer(roster, ShowFeedback, () => RenderCurrentPage()));
+
+        var btnBatchAvatar = CreateBarItemButton(FluentIcons.ImageAddRegular, "批量头像", () =>
+            OpenBatchAvatarDrawer(roster, ShowFeedback, () => RenderCurrentPage()));
 
         var btnExport = CreateBarItemButton(FluentIcons.ArrowDownloadRegular, "导出名单", async () =>
         {
@@ -318,7 +332,7 @@ public sealed partial class FRandomSettingsWindow
             Orientation = Orientation.Horizontal,
             Spacing = 2,
             VerticalAlignment = VerticalAlignment.Center,
-            Children = { btnCurrentRoster, btnRefresh, sep, btnAdd, btnImport, btnExport }
+            Children = { btnCurrentRoster, btnRefresh, sep, btnAdd, btnImport, btnBatchAvatar, btnExport }
         }, 0));
         barGrid.Children.Add(SetCol(filterBox, 1));
 
@@ -499,52 +513,20 @@ public sealed partial class FRandomSettingsWindow
 
         var importFileBtn = new Button
         {
-            Content = "从 CSV / TXT 文件导入...",
+            Content = "从 Excel / CSV / TXT 导入（可视化区域框选）...",
+            Classes = { "accent" },
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
         importFileBtn.Click += async (_, _) =>
-        {
-            var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
-            {
-                Title = "选择班级名单文件（CSV / TXT）",
-                AllowMultiple = false
-            });
-            if (files.Count == 0) return;
-            var path = files[0].TryGetLocalPath();
-            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
-            var text = await File.ReadAllTextAsync(path);
-            var parsed = FRandomStoreService.ParseTabularOrPlainTextStudents(text);
-            if (parsed.Count == 0)
-            {
-                showFeedback("文件中未解析出有效成员姓名。");
-                return;
-            }
-            roster.Students = parsed;
-            roster.DrawnStudentKeys.Clear();
-            await Store.SaveRostersAsync(syncDefaultPlainText: roster.RosterId == "default");
-            CloseDrawer();
-            onImported();
-        };
+            await PickAndOpenTabularImportDrawerAsync(roster, showFeedback, onImported);
 
         var avatarFolderBtn = new Button
         {
-            Content = "批量匹配头像文件夹...",
+            Content = "批量头像智能匹配（文件夹 / 多图预览）...",
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
-        avatarFolderBtn.Click += async (_, _) =>
-        {
-            var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
-            {
-                Title = "选择学生头像文件夹（按学号或姓名自动匹配）",
-                AllowMultiple = false
-            });
-            if (folders.Count == 0) return;
-            var folderPath = folders[0].TryGetLocalPath();
-            if (string.IsNullOrWhiteSpace(folderPath)) return;
-            var matched = await Store.ImportBatchAvatarsAsync(roster, folderPath);
-            CloseDrawer();
-            showFeedback($"批量头像匹配完成：成功匹配 {matched} 位成员。");
-        };
+        avatarFolderBtn.Click += (_, _) =>
+            OpenBatchAvatarDrawer(roster, showFeedback, onImported);
 
         var legacyBtn = new Button
         {
@@ -592,6 +574,102 @@ public sealed partial class FRandomSettingsWindow
         var customSpeakBox = new TextBox { Text = student.CustomAnnouncement ?? string.Empty, PlaceholderText = "留空则使用默认播报文案" };
         var activeCb = new CheckBox { Content = "参与正常抽选（取消勾选即标记为请假/排除）", IsChecked = student.IsActive };
 
+        var pendingAvatarPath = student.AvatarPath;
+        var avatarPreviewHost = new ContentControl
+        {
+            Content = CreateAvatarCircle(student.Name, pendingAvatarPath, 38)
+        };
+        var avatarPathLabel = new TextBlock
+        {
+            Text = string.IsNullOrWhiteSpace(pendingAvatarPath) ? "未设置头像" : Path.GetFileName(pendingAvatarPath),
+            FontSize = 12,
+            Foreground = ResolveBrush("TextFillColorSecondaryBrush", "#FF6B7280", "#FFA1A1AA"),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var pickAvatarBtn = new Button { Content = "选择并裁切", Padding = new Thickness(10, 4), CornerRadius = new CornerRadius(5) };
+        var cropAvatarBtn = new Button
+        {
+            Content = "裁切",
+            IsEnabled = !string.IsNullOrWhiteSpace(pendingAvatarPath) && File.Exists(pendingAvatarPath),
+            Padding = new Thickness(10, 4),
+            CornerRadius = new CornerRadius(5)
+        };
+        var clearAvatarBtn = new Button { Content = "清除", Padding = new Thickness(10, 4), CornerRadius = new CornerRadius(5) };
+
+        pickAvatarBtn.Click += async (_, _) =>
+        {
+            var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = "选择成员专属头像",
+                AllowMultiple = false,
+                FileTypeFilter = ImageImportFileTypes
+            });
+            var path = files.FirstOrDefault()?.TryGetLocalPath();
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
+
+            var cropped = await OpenAvatarCropDialogAsync(path, nameBox.Text);
+            var effective = !string.IsNullOrWhiteSpace(cropped) && File.Exists(cropped) ? cropped : path;
+            pendingAvatarPath = effective;
+            avatarPreviewHost.Content = CreateAvatarCircle(nameBox.Text, pendingAvatarPath, 38);
+            avatarPathLabel.Text = !string.IsNullOrWhiteSpace(cropped) ? $"{Path.GetFileName(path)}（已裁切）" : Path.GetFileName(path);
+            cropAvatarBtn.IsEnabled = true;
+        };
+        cropAvatarBtn.Click += async (_, _) =>
+        {
+            if (string.IsNullOrWhiteSpace(pendingAvatarPath) || !File.Exists(pendingAvatarPath)) return;
+            var cropped = await OpenAvatarCropDialogAsync(pendingAvatarPath, nameBox.Text);
+            if (string.IsNullOrWhiteSpace(cropped) || !File.Exists(cropped)) return;
+            pendingAvatarPath = cropped;
+            avatarPreviewHost.Content = CreateAvatarCircle(nameBox.Text, pendingAvatarPath, 38);
+            avatarPathLabel.Text = "已更新裁切构图";
+        };
+        clearAvatarBtn.Click += (_, _) =>
+        {
+            pendingAvatarPath = null;
+            avatarPreviewHost.Content = CreateAvatarCircle(nameBox.Text, null, 38);
+            avatarPathLabel.Text = "未设置头像";
+            cropAvatarBtn.IsEnabled = false;
+        };
+
+        var pendingAudioPath = student.CustomAudioPath;
+        var audioPathLabel = new TextBlock
+        {
+            Text = string.IsNullOrWhiteSpace(pendingAudioPath) ? "使用全局揭晓音效" : Path.GetFileName(pendingAudioPath),
+            FontSize = 12,
+            Foreground = ResolveBrush("TextFillColorSecondaryBrush", "#FF6B7280", "#FFA1A1AA"),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var pickAudioBtn = new Button { Content = "选择音频", Padding = new Thickness(10, 4), CornerRadius = new CornerRadius(5) };
+        pickAudioBtn.Click += async (_, _) =>
+        {
+            var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = "选择成员专属揭晓音效",
+                AllowMultiple = false,
+                FileTypeFilter = AudioImportFileTypes
+            });
+            var path = files.FirstOrDefault()?.TryGetLocalPath();
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
+            pendingAudioPath = path;
+            audioPathLabel.Text = Path.GetFileName(pendingAudioPath);
+        };
+        var previewAudioBtn = new Button { Content = "试听", Padding = new Thickness(10, 4), CornerRadius = new CornerRadius(5) };
+        previewAudioBtn.Click += (_, _) =>
+        {
+            if (!string.IsNullOrWhiteSpace(pendingAudioPath) && File.Exists(pendingAudioPath))
+            {
+                App.CurrentApp.FRandomAudio.PlayPreview(pendingAudioPath, CurrentSettings.FRandomAudioRevealSfxVolume);
+            }
+        };
+        var clearAudioBtn = new Button { Content = "清除", Padding = new Thickness(10, 4), CornerRadius = new CornerRadius(5) };
+        clearAudioBtn.Click += (_, _) =>
+        {
+            pendingAudioPath = null;
+            audioPathLabel.Text = "使用全局揭晓音效";
+        };
+
         var saveBtn = new Button
         {
             Content = isNewRecord ? "确认添加" : "保存修改",
@@ -624,9 +702,46 @@ public sealed partial class FRandomSettingsWindow
                 DebugConsoleService.WriteLog(LogLevel.Information, "FRandom", $"更新成员信息：{student.Name}");
             }
 
+            if (!string.Equals(pendingAvatarPath, student.AvatarPath, StringComparison.OrdinalIgnoreCase))
+            {
+                await Store.SaveStudentAvatarAsync(roster, student, pendingAvatarPath);
+            }
+
+            if (!string.Equals(pendingAudioPath, student.CustomAudioPath, StringComparison.OrdinalIgnoreCase))
+            {
+                await Store.SaveStudentCustomAudioAsync(roster, student, pendingAudioPath);
+            }
+
             await Store.SaveRostersAsync(syncDefaultPlainText: roster.RosterId == "default");
             CloseDrawer();
             onSaved();
+        };
+
+        var avatarRow = new Grid
+        {
+            ColumnDefinitions = ColumnDefinitions.Parse("Auto,*,Auto,Auto,Auto"),
+            ColumnSpacing = 6,
+            Children =
+            {
+                SetCol(avatarPreviewHost, 0),
+                SetCol(avatarPathLabel, 1),
+                SetCol(pickAvatarBtn, 2),
+                SetCol(cropAvatarBtn, 3),
+                SetCol(clearAvatarBtn, 4)
+            }
+        };
+
+        var audioRow = new Grid
+        {
+            ColumnDefinitions = ColumnDefinitions.Parse("*,Auto,Auto,Auto"),
+            ColumnSpacing = 6,
+            Children =
+            {
+                SetCol(audioPathLabel, 0),
+                SetCol(pickAudioBtn, 1),
+                SetCol(previewAudioBtn, 2),
+                SetCol(clearAudioBtn, 3)
+            }
         };
 
         OpenDrawer(isNewRecord ? "添加成员" : $"编辑成员 · {student.Name}", $"所属名单：{roster.Name}",
@@ -636,6 +751,8 @@ public sealed partial class FRandomSettingsWindow
             CreateLabeledField("性别", genderBox),
             CreateLabeledField("分组", groupBox),
             CreateLabeledField("权重（数值越大抽中概率越高）", weightBox),
+            CreateLabeledField("专属头像", avatarRow),
+            CreateLabeledField("专属揭晓音效（.mp3 / .wav）", audioRow),
             CreateLabeledField("专属语音播报文案", customSpeakBox),
             activeCb,
             saveBtn
@@ -907,912 +1024,11 @@ public sealed partial class FRandomSettingsWindow
         ]);
     }
 
-    // 常规设置页
-
-    private void BuildOverviewPage(StackPanel host)
-    {
-        var activeRoster = Store.GetActiveRoster();
-        var activeCount = activeRoster.Students.Count(s => s.IsActive);
-        var drawnSet = activeRoster.DrawnStudentKeys.ToHashSet(StringComparer.Ordinal);
-        var remainCount = activeRoster.Students.Count(s => s.IsActive && !drawnSet.Contains(ClassRoster.GetStudentKey(s)));
-        var todayLocal = DateTime.Now.Date;
-        var todayDraws = Store.History.Count(h => h.TimestampUtc.ToLocalTime().Date == todayLocal);
-
-        var openMainBtn = new Button
-        {
-            Content = "打开课堂点名",
-            Classes = { "accent" },
-            Padding = new Thickness(14, 6),
-            CornerRadius = new CornerRadius(6)
-        };
-        openMainBtn.Click += (_, _) => App.CurrentApp.ShowFRandomWindow("rollcall");
-
-        host.Children.Add(CreateSectionHeader(FluentIcons.PeopleRegular, "当前名册与抽选状态", isFirst: true));
-        host.Children.Add(CreateActionExpander(
-            FluentIcons.PeopleRegular,
-            $"当前名册：{activeRoster.Name}",
-            $"共 {Store.Rosters.Count} 份名单 · 在册 {activeCount} 人 · 本轮剩余 {remainCount} 人 · 今日已抽 {todayDraws} 次",
-            openMainBtn));
-
-        var editRosterBtn = new Button { Content = "管理名单", Padding = new Thickness(12, 5), CornerRadius = new CornerRadius(6) };
-        editRosterBtn.Click += (_, _) => NavigateToPage("rosters");
-        host.Children.Add(CreateActionExpander(
-            FluentIcons.DocumentRegular,
-            "成员名单与抽奖奖池",
-            $"当前共 {Store.Pools.Count} 个奖池、累计留存 {Store.History.Count} 条抽选历史记录。",
-            editRosterBtn));
-
-        var linkageSummary = App.CurrentApp.FabricBus.IsConnected
-            ? (string.IsNullOrWhiteSpace(Coordinator.ActiveSubjectName)
-                ? "已连接 ClassFabric，等待课表推送当前学科。"
-                : $"已连接 ClassFabric · 当前学科：{Coordinator.ActiveSubjectName}")
-            : "当前独立运行（未检测到 ClassFabric），点名与名单功能均正常可用。";
-
-        var openLinkageBtn = new Button { Content = "联动设置", Padding = new Thickness(12, 5), CornerRadius = new CornerRadius(6) };
-        openLinkageBtn.Click += (_, _) => NavigateToPage("linkage");
-        host.Children.Add(CreateActionExpander(
-            FluentIcons.PlugConnectedRegular,
-            "ClassFabric 课表联动",
-            linkageSummary,
-            openLinkageBtn));
-    }
-
-    private void BuildBasicPage(StackPanel host)
-    {
-        var s = CurrentSettings;
-        host.Children.Add(CreateSectionHeader(FluentIcons.FlashRegular, "常规", isFirst: true));
-
-        host.Children.Add(CreateToggleExpander(
-            FluentIcons.FlashRegular,
-            "简洁模式",
-            "回归点名本质，主窗体侧栏仅保留点名、历史记录与设置入口，隐藏抽奖页面。",
-            s.FRandomSimpleModeEnabled,
-            v => SaveSetting("frandom.simpleModeEnabled", m => m.FRandomSimpleModeEnabled = v)));
-
-        host.Children.Add(CreateToggleExpander(
-            FluentIcons.ArrowMaximizeRegular,
-            "点名主窗口置顶",
-            "保持 FRandom 点名窗口始终位于普通桌面应用上方。",
-            s.FRandomMainWindowTopmost,
-            v => SaveSetting("frandom.ui.mainWindowTopmost", m => m.FRandomMainWindowTopmost = v)));
-
-        host.Children.Add(CreateSectionHeader(FluentIcons.PanelLeftFilled, "主界面布局"));
-
-        host.Children.Add(CreateSelectExpander(
-            FluentIcons.PanelLeftFilled,
-            "控制面板停靠方向",
-            "设置点名与抽奖页面中操作按钮栏位于窗口右下角或左下角，方便不同讲台站位。",
-            [
-                ("right", "右下角（默认）"),
-                ("left", "左下角")
-            ],
-            s.FRandomControlPanelOnLeft ? "left" : "right",
-            val => SaveSetting("frandom.ui.controlPanelOnLeft", m => m.FRandomControlPanelOnLeft = val == "left")));
-
-        host.Children.Add(CreateToggleExpander(
-            FluentIcons.ArrowResetRegular,
-            "显示「重置」按钮",
-            "在控制面板顶部提供一键重置本轮进度与清空当前结果按钮。",
-            s.FRandomShowResetButton,
-            v => SaveSetting("frandom.ui.showResetButton", m => m.FRandomShowResetButton = v)));
-
-        host.Children.Add(CreateToggleExpander(
-            FluentIcons.DocumentRegular,
-            "显示「查看剩余名单」按钮",
-            "随时展开右侧抽屉查看本轮尚未抽到的学生或剩余奖品。",
-            s.FRandomShowRemainingButton,
-            v => SaveSetting("frandom.ui.showRemainingButton", m => m.FRandomShowRemainingButton = v)));
-
-        host.Children.Add(CreateToggleExpander(
-            FluentIcons.InfoRegular,
-            "显示底部人数统计",
-            "在控制面板底部展示当前名册成员总数与本轮剩余人数。",
-            s.FRandomShowCountSummary,
-            v => SaveSetting("frandom.ui.showCountSummary", m => m.FRandomShowCountSummary = v)));
-    }
-
-    private void BuildSecurityPage(StackPanel host)
-    {
-        host.Children.Add(CreateSectionHeader(FluentIcons.ShieldLockRegular, "教师身份保护", isFirst: true));
-
-        var hasPwd = Security.HasLocalPasswordConfigured();
-        var pwdBox = new TextBox
-        {
-            Width = 220,
-            PasswordChar = '•',
-            PlaceholderText = hasPwd ? "输入新口令（留空则清除）" : "设置本地教师口令"
-        };
-        var statusText = new TextBlock
-        {
-            FontSize = 12,
-            Foreground = ResolveBrush("TextFillColorSecondaryBrush", "#FF6B7280"),
-            Text = hasPwd ? "当前已配置本地教师口令。" : "当前未设置本地教师口令。"
-        };
-        var savePwdBtn = new Button
-        {
-            Content = "保存口令",
-            Classes = { "accent" },
-            Padding = new Thickness(14, 6),
-            CornerRadius = new CornerRadius(6)
-        };
-        savePwdBtn.Click += async (_, _) =>
-        {
-            await Security.SetLocalPasswordAsync(pwdBox.Text ?? string.Empty);
-            var configured = Security.HasLocalPasswordConfigured();
-            statusText.Text = configured ? "本地教师口令已更新。" : "已清除本地教师口令。";
-            pwdBox.Text = string.Empty;
-        };
-
-        host.Children.Add(CreateExpanderWithBody(
-            FluentIcons.LockClosedRegular,
-            "本地教师口令",
-            "用于保护清空历史记录、解锁演示编排等敏感操作；未配置时联机将优先复用 ClassFabric 权限验证。",
-            new StackPanel
-            {
-                Spacing = 8,
-                Children =
-                {
-                    new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { pwdBox, savePwdBtn } },
-                    statusText
-                }
-            },
-            isExpanded: true));
-    }
-
-    private void BuildVerificationPage(StackPanel host)
-    {
-        var s = CurrentSettings;
-        host.Children.Add(CreateSectionHeader(FluentIcons.ShieldCheckmarkRegular, "公平校验配置", isFirst: true));
-
-        host.Children.Add(CreateToggleExpander(
-            FluentIcons.ShieldCheckmarkRegular,
-            "留存可复核的公平校验凭证",
-            "采用「可验证公开透明随机」策略时自动生成确定性校验包，随时支持独立重演核对。",
-            s.FRandomProofPlaybackEnabled,
-            v => SaveSetting("frandom.verification.proofPlayback", m => m.FRandomProofPlaybackEnabled = v)));
-
-        host.Children.Add(CreateSectionHeader(FluentIcons.HistoryRegular, "近期校验记录"));
-
-        var proofEntries = Store.History.Where(h => h.VerifiableProof is not null || h.IsOrchestrated).Take(20).ToList();
-        if (proofEntries.Count == 0)
-        {
-            host.Children.Add(CreateInfoCard(
-                "暂无校验凭证记录。在「抽取设置 → 抽取与公平」中将算法切为「可验证公开透明随机」后进行点名，即可在此独立重演验算。"));
-            return;
-        }
-
-        foreach (var entry in proofEntries)
-        {
-            var names = string.Join("、", entry.Items.Select(i => i.DisplayName));
-            var timeStr = entry.TimestampUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
-
-            if (entry.IsOrchestrated || entry.VerifiableProof is null)
-            {
-                host.Children.Add(CreateActionExpander(
-                    FluentIcons.WarningFilled,
-                    $"{timeStr} · {names}",
-                    "演示编排批次：按透明原则未生成公平校验凭证。",
-                    new TextBlock
-                    {
-                        Text = "演示批次",
-                        FontSize = 12,
-                        Foreground = new SolidColorBrush(Color.Parse("#FFD97706")),
-                        VerticalAlignment = VerticalAlignment.Center
-                    }));
-                continue;
-            }
-
-            var proof = entry.VerifiableProof;
-            var detailText = new TextBlock
-            {
-                Text = $"种子：{proof.SeedHex}\n摘要：{proof.ResultDigestSha256}",
-                FontSize = 11.5,
-                FontFamily = new FontFamily("Consolas"),
-                TextWrapping = TextWrapping.Wrap,
-                Foreground = ResolveBrush("TextFillColorSecondaryBrush", "#FF6B7280")
-            };
-            var verifyStatus = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
-            var replayBtn = new Button
-            {
-                Content = "独立重演验算",
-                Classes = { "accent" },
-                Padding = new Thickness(12, 5),
-                CornerRadius = new CornerRadius(6)
-            };
-            replayBtn.Click += (_, _) =>
-            {
-                var (ok, detail) = ChaCha20VerifiableEngine.VerifyAndReplay(proof);
-                verifyStatus.Text = ok ? $"验算一致：{detail}" : $"验算不一致：{detail}";
-                verifyStatus.Foreground = new SolidColorBrush(ok ? Color.Parse("#FF10B981") : Color.Parse("#FFE53935"));
-            };
-
-            host.Children.Add(CreateExpanderWithBody(
-                FluentIcons.ShieldCheckmarkRegular,
-                $"{timeStr} · 抽中：{names}",
-                $"摘要 {proof.ResultDigestSha256[..16]}… · 候选 {proof.OrderedCandidateLabels.Count} 人",
-                new StackPanel { Spacing = 6, Children = { detailText, verifyStatus } },
-                isExpanded: false,
-                footer: replayBtn));
-        }
-    }
-
-    private void BuildOrchestrationPage(StackPanel host)
-    {
-        var s = CurrentSettings;
-        host.Children.Add(CreateSectionHeader(FluentIcons.LockClosedRegular, "受控公开课演示编排", isFirst: true));
-
-        if (!_orchestrationSessionUnlocked)
-        {
-            string[] prompts =
-            [
-                "确认 1/3：演示编排仅适用于公开课演练等特殊场景，启用期间会按预设顺序出人。",
-                "确认 2/3：编排生效期间系统绝不生成虚假的公平校验凭证，且相关配置仅保存于本机。",
-                "确认 3/3：请通过教师身份验证以解锁本次会话的演示编排设置。"
-            ];
-            var step = Math.Clamp(_orchestrationGateStep, 0, 2);
-            var pwdBox = new TextBox
-            {
-                Width = 220,
-                PasswordChar = '•',
-                PlaceholderText = "输入本地教师口令",
-                IsVisible = step == 2 && Security.HasLocalPasswordConfigured()
-            };
-            var gateFeedback = new TextBlock
-            {
-                FontSize = 12,
-                Foreground = new SolidColorBrush(Color.Parse("#FFE53935"))
-            };
-            var gateBtn = new Button
-            {
-                Content = step < 2 ? $"已知晓，继续 ({step + 1}/3)" : "验证身份并解锁",
-                Classes = { "accent" },
-                Padding = new Thickness(14, 6),
-                CornerRadius = new CornerRadius(6)
-            };
-            gateBtn.Click += async (_, _) =>
-            {
-                if (_orchestrationGateStep < 2)
-                {
-                    _orchestrationGateStep++;
-                    RenderCurrentPage();
-                    return;
-                }
-
-                var auth = await Security.TryAuthorizeViaHostAsync(SecurityProtectScope.Orchestration);
-                if (!auth.Authorized && auth.NeedLocalPasswordPrompt)
-                {
-                    if (!Security.VerifyLocalPassword(pwdBox.Text ?? string.Empty))
-                    {
-                        gateFeedback.Text = "本地教师口令不正确，未解锁。";
-                        return;
-                    }
-                }
-                else if (!auth.Authorized)
-                {
-                    gateFeedback.Text = auth.Message;
-                    return;
-                }
-
-                _orchestrationSessionUnlocked = true;
-                RenderCurrentPage();
-            };
-
-            host.Children.Add(CreateExpanderWithBody(
-                FluentIcons.LockClosedRegular,
-                "演示编排区已锁定",
-                "完成三步知情确认与身份验证后即可编辑本地演示方案。",
-                new StackPanel
-                {
-                    Spacing = 10,
-                    Children =
-                    {
-                        new TextBlock { Text = prompts[step], FontSize = 13, TextWrapping = TextWrapping.Wrap },
-                        new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { pwdBox, gateBtn } },
-                        gateFeedback
-                    }
-                },
-                isExpanded: true));
-            return;
-        }
-
-        host.Children.Add(CreateToggleExpander(
-            FluentIcons.LockClosedRegular,
-            "启用本地演示编排规则",
-            "开启后按下方预设名单顺序出人，并明确标注为演示批次，不生成公平凭证。",
-            s.FRandomOrchestrationEnabled,
-            v => SaveSetting("frandom.orchestration.enabled", m => m.FRandomOrchestrationEnabled = v, rebuildPage: true)));
-
-        host.Children.Add(CreateToggleExpander(
-            FluentIcons.PlugConnectedRegular,
-            "按课表学科自动切换演示方案",
-            "联机时根据 ClassFabric 当前学科自动匹配对应绑定方案。",
-            s.FRandomOrchestrationFollowHostCourse,
-            v => SaveSetting("frandom.orchestration.followHostCourse", m => m.FRandomOrchestrationFollowHostCourse = v)));
-
-        var profile = Store.OrchestrationProfiles.FirstOrDefault() ?? new OrchestrationProfile();
-        if (Store.OrchestrationProfiles.Count == 0) Store.OrchestrationProfiles.Add(profile);
-
-        var subjectBox = new TextBox { Width = 220, Text = profile.BoundSubjectName ?? string.Empty, PlaceholderText = "绑定学科（留空为通用）" };
-        var loopCheck = new CheckBox { Content = "到达末尾后循环演示", IsChecked = profile.LoopSequence };
-        var seqBox = new TextBox
-        {
-            AcceptsReturn = true,
-            Height = 116,
-            Text = string.Join(Environment.NewLine, profile.OrderedTargetNames),
-            PlaceholderText = "每行输入一位按顺序演示的同学姓名"
-        };
-        var savedMsg = new TextBlock
-        {
-            FontSize = 12,
-            Foreground = ResolveBrush("TextFillColorSecondaryBrush", "#FF6B7280"),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        var saveBtn = new Button { Content = "保存演示方案", Classes = { "accent" }, Padding = new Thickness(14, 6), CornerRadius = new CornerRadius(6) };
-        saveBtn.Click += async (_, _) =>
-        {
-            profile.BoundSubjectName = string.IsNullOrWhiteSpace(subjectBox.Text) ? null : subjectBox.Text.Trim();
-            profile.LoopSequence = loopCheck.IsChecked == true;
-            profile.OrderedTargetNames = (seqBox.Text ?? string.Empty)
-                .Replace("\r\n", "\n", StringComparison.Ordinal)
-                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .ToList();
-            profile.CursorIndex = 0;
-            await Store.SaveOrchestrationProfilesAsync();
-            savedMsg.Text = $"已保存 {profile.OrderedTargetNames.Count} 步演示顺序。";
-        };
-
-        host.Children.Add(CreateExpanderWithBody(
-            FluentIcons.EditFilled,
-            "演示顺序编辑",
-            $"当前已配置 {profile.OrderedTargetNames.Count} 位目标同学。",
-            new StackPanel
-            {
-                Spacing = 10,
-                Children =
-                {
-                    new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Children = { subjectBox, loopCheck } },
-                    seqBox,
-                    new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { saveBtn, savedMsg } }
-                }
-            },
-            isExpanded: true));
-    }
-
-    private void BuildDrawStrategyPage(StackPanel host)
-    {
-        var s = CurrentSettings;
-        host.Children.Add(CreateSectionHeader(FluentIcons.SparkleRegular, "抽取节奏与公平策略", isFirst: true));
-
-        host.Children.Add(CreateSelectExpander(
-            FluentIcons.PlayFilled,
-            "点名滚动动画模式",
-            "自动滚动会平滑减速并逐个揭晓；手动启停则持续平稳轮换直至再次点击「停止」。",
-            [
-                ("0", "自动滚动并定格（默认）"),
-                ("1", "手动点击「停止」定格"),
-                ("2", "无滚动动画，直接揭晓")
-            ],
-            s.FRandomAnimationMode.ToString(),
-            val => SaveSetting("frandom.ui.animationMode", m => m.FRandomAnimationMode = int.TryParse(val, out var mode) ? mode : 0)));
-
-        host.Children.Add(CreateSelectExpander(
-            FluentIcons.SparkleRegular,
-            "多人揭晓悬念动效风格",
-            "控制点名与抽奖从滚动切换到最终定格时的舞台动效，所有模式均采用等宽槽位避免版面抖动。",
-            [
-                ("0", "逐个定格上浮（推荐）"),
-                ("1", "整体上浮淡入"),
-                ("2", "横向微晃定格"),
-                ("3", "纯净直接轮换")
-            ],
-            s.FRandomAnimationStyle.ToString(),
-            val => SaveSetting("frandom.ui.animationStyle", m => m.FRandomAnimationStyle = int.TryParse(val, out var style) ? style : 0)));
-
-        host.Children.Add(CreateSelectExpander(
-            FluentIcons.PeopleRegular,
-            "抽选算法模式",
-            "默认采用保底全覆盖加权，既保留课堂悬念又避免个别同学反复被点。",
-            [
-                (nameof(FRandomAlgorithm.FairWeighted), "公平加权（保底轮换，推荐）"),
-                (nameof(FRandomAlgorithm.PureCsprng), "纯真随机"),
-                (nameof(FRandomAlgorithm.VerifiableChaCha20), "可验证公开透明随机")
-            ],
-            s.FRandomAlgorithm.ToString(),
-            val => SaveSetting("frandom.randomAlgorithm", m => m.FRandomAlgorithm = Enum.Parse<FRandomAlgorithm>(val))));
-
-        host.Children.Add(CreateToggleExpander(
-            FluentIcons.CheckmarkCircleRegular,
-            "首轮全班保底覆盖",
-            "优先确保全班在册同学都被抽到一次后再开启下一轮。",
-            s.FRandomFirstRoundFullCover,
-            v => SaveSetting("frandom.fairness.firstRoundFullCover", m => m.FRandomFirstRoundFullCover = v)));
-
-        host.Children.Add(CreateSliderExpander(
-            FluentIcons.GaugeRegular,
-            "抽中次数最大领先差额",
-            "当某位同学被抽次数超出全班最低次数该差额后，自动压低再次抽中权重。",
-            1, 5, 1, s.FRandomMaxLeadTiers, "0 次",
-            v => SaveSetting("frandom.fairness.maxLeadTiers", m => m.FRandomMaxLeadTiers = (int)Math.Round(v))));
-
-        host.Children.Add(CreateSliderExpander(
-            FluentIcons.ArrowSyncRegular,
-            "防连续重复冷却轮数",
-            "刚被抽中的同学在接下来若干轮内大幅降低再次抽中概率。",
-            0, 5, 1, s.FRandomCooldownRounds, "0 轮",
-            v => SaveSetting("frandom.fairness.cooldownRounds", m => m.FRandomCooldownRounds = (int)Math.Round(v))));
-
-        host.Children.Add(CreateSelectExpander(
-            FluentIcons.ArrowResetRegular,
-            "不重复抽选周期",
-            "决定已抽中同学何时重新放回待抽候选池。",
-            [
-                (nameof(FRandomRepeatPolicy.NoRepeatUntilExhausted), "全员抽完一轮后自动重置（默认）"),
-                (nameof(FRandomRepeatPolicy.NoRepeatSession), "本次打开期间不重复"),
-                (nameof(FRandomRepeatPolicy.NoRepeatPersistent), "跨课持续不重复直至手动重置"),
-                (nameof(FRandomRepeatPolicy.AllowRepeat), "每次放回，允许重复")
-            ],
-            s.FRandomRepeatPolicy.ToString(),
-            val => SaveSetting("frandom.repeatPolicy", m => m.FRandomRepeatPolicy = Enum.Parse<FRandomRepeatPolicy>(val))));
-
-        host.Children.Add(CreateSectionHeader(FluentIcons.NumberSymbolRegular, "抽取数字模式默认区间"));
-
-        var minNum = new NumericUpDown
-        {
-            Minimum = 0,
-            Maximum = 99999,
-            Increment = 1,
-            FormatString = "0",
-            Value = s.FRandomNumberRangeMin,
-            Width = 110
-        };
-        var maxNum = new NumericUpDown
-        {
-            Minimum = 1,
-            Maximum = 100000,
-            Increment = 1,
-            FormatString = "0",
-            Value = s.FRandomNumberRangeMax,
-            Width = 110
-        };
-        minNum.ValueChanged += (_, _) =>
-        {
-            var lo = (int)Math.Round((double)(minNum.Value ?? 1));
-            if (lo == CurrentSettings.FRandomNumberRangeMin) return;
-            SaveSetting("frandom.number.rangeMin", m =>
-            {
-                m.FRandomNumberRangeMin = lo;
-                if (m.FRandomNumberRangeMax <= lo) m.FRandomNumberRangeMax = lo + 1;
-            });
-        };
-        maxNum.ValueChanged += (_, _) =>
-        {
-            var hi = (int)Math.Round((double)(maxNum.Value ?? 50));
-            if (hi == CurrentSettings.FRandomNumberRangeMax) return;
-            SaveSetting("frandom.number.rangeMax", m =>
-            {
-                m.FRandomNumberRangeMax = Math.Max(m.FRandomNumberRangeMin + 1, hi);
-            });
-        };
-
-        host.Children.Add(CreateActionExpander(
-            FluentIcons.NumberSymbolRegular,
-            "默认起止数字范围",
-            "在点名页名单下拉中选择「抽取数字」时默认套用的起止区间。",
-            new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 8,
-                VerticalAlignment = VerticalAlignment.Center,
-                Children =
-                {
-                    minNum,
-                    new TextBlock { Text = "至", VerticalAlignment = VerticalAlignment.Center, Opacity = 0.7 },
-                    maxNum
-                }
-            }));
-    }
-
-    private void BuildPresentationPage(StackPanel host)
-    {
-        var s = CurrentSettings;
-        host.Children.Add(CreateSectionHeader(FluentIcons.ColorRegular, "主窗体结果舞台", isFirst: true));
-
-        host.Children.Add(CreateSliderExpander(
-            FluentIcons.ZoomInRegular,
-            "结果姓名显示字号",
-            "控制点名主窗体中央舞台展示抽中姓名时的基准字体大小。",
-            24, 96, 2, s.FRandomResultFontSize, "0 pt",
-            v => SaveSetting("frandom.ui.resultFontSize", m => m.FRandomResultFontSize = (int)Math.Round(v))));
-
-        host.Children.Add(CreateToggleExpander(
-            FluentIcons.NumberSymbolRegular,
-            "姓名旁显示序号 / 编号",
-            "开启后在结果大字前显示对应编号（如 01 张明）；关闭则仅显示姓名。",
-            s.FRandomShowIdInStage,
-            v => SaveSetting("frandom.ui.showIdInStage", m => m.FRandomShowIdInStage = v)));
-
-        host.Children.Add(CreateToggleExpander(
-            FluentIcons.GridRegular,
-            "使用卡片样式包裹结果",
-            "开启后为每位抽中同学加上圆角边框底板；关闭则保持极简大字排布。",
-            s.FRandomResultCardStyle,
-            v => SaveSetting("frandom.ui.resultCardStyle", m => m.FRandomResultCardStyle = v)));
-
-        host.Children.Add(CreateToggleExpander(
-            FluentIcons.ImageAddRegular,
-            "在结果中展示学生头像",
-            "配合「成员名单 → 导入名单」中的批量头像匹配，抽中时同时呈现头像。",
-            s.FRandomBatchAvatarEnabled,
-            v => SaveSetting("frandom.batchAvatarEnabled", m => m.FRandomBatchAvatarEnabled = v)));
-
-        host.Children.Add(CreateToggleExpander(
-            FluentIcons.InfoRegular,
-            "在结果下方展示分组与性别标签",
-            "在主舞台姓名下方附带展示同学的小组与性别信息。",
-            s.FRandomShowStudentTags,
-            v => SaveSetting("frandom.ui.showStudentTags", m => m.FRandomShowStudentTags = v)));
-
-        host.Children.Add(CreateSectionHeader(FluentIcons.SparkleRegular, "闪抽浮窗与全屏大幕"));
-
-        host.Children.Add(CreateSelectExpander(
-            FluentIcons.TargetRegular,
-            "闪抽与外部结果呈现方式",
-            "控制批注栏闪抽、托盘闪抽与外部触发时的屏幕呈现方式，主窗体内点名默认直接在舞台揭晓。",
-            [
-                (nameof(FRandomResultDisplayMode.FloatingCard), "轻量悬浮结果卡片（默认）"),
-                (nameof(FRandomResultDisplayMode.FullscreenGrid), "全屏网格逐个点亮"),
-                (nameof(FRandomResultDisplayMode.FullscreenText), "全屏流式大字打字机"),
-                (nameof(FRandomResultDisplayMode.InlineOnly), "仅在点名窗口内显示")
-            ],
-            s.FRandomResultDisplayMode.ToString(),
-            val => SaveSetting("frandom.result.displayMode", m => m.FRandomResultDisplayMode = Enum.Parse<FRandomResultDisplayMode>(val))));
-
-        host.Children.Add(CreateToggleExpander(
-            FluentIcons.FullScreenMaximizeRegular,
-            "主窗体内点名时启用全屏大幕",
-            "默认关闭以保持讲台画面专注；开启后在主窗体点击开始将由全屏大幕直接接管滚动与揭晓，不再重复播放两遍。",
-            s.FRandomFullscreenOnMainWindow,
-            v => SaveSetting("frandom.ui.fullscreenOnMainWindow", m => m.FRandomFullscreenOnMainWindow = v)));
-
-        var previewBtn = new Button
-        {
-            Content = "预览当前效果",
-            Padding = new Thickness(14, 6),
-            CornerRadius = new CornerRadius(6)
-        };
-        previewBtn.Click += (_, _) =>
-        {
-            var roster = Store.GetActiveRoster();
-            var poolNames = roster.Students.Where(st => st.IsActive).Select(st => st.Name).ToList();
-            if (poolNames.Count == 0)
-            {
-                poolNames = ["林清秋", "周明远", "陈知行", "许嘉禾", "沈星遥", "陆子墨", "苏晚晴", "顾言澈"];
-            }
-
-            var pickCount = Math.Min(3, poolNames.Count);
-            var previewItems = poolNames.Take(pickCount).Select((name, idx) => new DrawPickedItem(
-                DisplayName: name,
-                StudentId: (idx + 1).ToString("D2"),
-                Group: $"第 {(idx % 3) + 1} 组",
-                Gender: idx % 2 == 0 ? "男" : "女")).ToList();
-
-            var sampleEntry = new DrawHistoryEntry
-            {
-                Mode = FRandomDrawMode.RollCall,
-                SourceName = roster.Name,
-                AlgorithmLabel = "预览模式",
-                Items = previewItems
-            };
-
-            var sampleAnnouncement = $"有请 {string.Join("、", previewItems.Select(i => i.DisplayName))} 同学回答问题！";
-            App.CurrentApp.PresentFRandomResult(
-                sampleEntry,
-                sampleAnnouncement,
-                poolNames,
-                remainingCount: Math.Max(0, poolNames.Count - pickCount),
-                totalCount: poolNames.Count,
-                forcePreview: true);
-        };
-        host.Children.Add(CreateActionExpander(
-            FluentIcons.EyeRegular,
-            "预览结果通知窗口",
-            "立即按上方所选的呈现方式（悬浮卡片 / 全屏网格 / 全屏大字）演示一次效果。",
-            previewBtn));
-
-        host.Children.Add(CreateSelectExpander(
-            FluentIcons.AppsRegular,
-            "悬浮结果卡片停靠位置",
-            "自动避让顶部课表岛条，防止遮挡课堂关键信息。",
-            [
-                (nameof(ScreenNineGridPosition.TopCenter), "顶部居中（默认）"),
-                (nameof(ScreenNineGridPosition.TopLeft), "屏幕左上角"),
-                (nameof(ScreenNineGridPosition.TopRight), "屏幕右上角"),
-                (nameof(ScreenNineGridPosition.MiddleCenter), "屏幕正中"),
-                (nameof(ScreenNineGridPosition.BottomCenter), "底部居中")
-            ],
-            s.FRandomResultCardPosition.ToString(),
-            val => SaveSetting("frandom.result.cardPosition", m => m.FRandomResultCardPosition = Enum.Parse<ScreenNineGridPosition>(val))));
-
-        host.Children.Add(CreateSliderExpander(
-            FluentIcons.ClockRegular,
-            "悬浮卡片自动关闭时间",
-            "设为 0 秒时保持显示，直至手动关闭或按 Esc。",
-            0, 30, 1, s.FRandomResultAutoCloseSec, "0 秒",
-            v => SaveSetting("frandom.result.autoCloseSec", m => m.FRandomResultAutoCloseSec = (int)Math.Round(v))));
-
-        host.Children.Add(CreateSliderExpander(
-            FluentIcons.TimerRegular,
-            "全屏滚动揭晓时长",
-            "控制全屏点名滚动减速直至定格的悬念时长。",
-            500, 5000, 100, s.FRandomResultFullscreenRollMs, "0 ms",
-            v => SaveSetting("frandom.result.fullscreenRollMs", m => m.FRandomResultFullscreenRollMs = (int)Math.Round(v))));
-
-        host.Children.Add(CreateToggleExpander(
-            FluentIcons.PlugConnectedRegular,
-            "同步推送至 ClassFabric 顶部岛条",
-            "抽中结果同时通过课表顶部岛条柔和提示。",
-            s.FRandomResultPushToHostIsland,
-            v => SaveSetting("frandom.result.pushToHostIsland", m => m.FRandomResultPushToHostIsland = v)));
-    }
-
-    private void BuildVoiceAndTextPage(StackPanel host)
-    {
-        var s = CurrentSettings;
-        host.Children.Add(CreateSectionHeader(FluentIcons.Speaker2Regular, "语音播报与音效", isFirst: true));
-
-        host.Children.Add(CreateToggleExpander(
-            FluentIcons.Speaker2Regular,
-            "开启抽中结果语音播报",
-            "点名或抽奖揭晓后自动朗读抽中姓名与播报文案。",
-            s.FRandomVoiceEnabled,
-            v => SaveSetting("frandom.voice.enabled", m => m.FRandomVoiceEnabled = v)));
-
-        host.Children.Add(CreateToggleExpander(
-            FluentIcons.PlugConnectedRegular,
-            "联机时优先复用 ClassFabric 语音引擎",
-            "与课表提醒音色保持一致，离线时自动回退至本机系统语音。",
-            s.FRandomVoicePreferHostSpeech,
-            v => SaveSetting("frandom.voice.preferHostSpeech", m => m.FRandomVoicePreferHostSpeech = v)));
-
-        host.Children.Add(CreateSliderExpander(
-            FluentIcons.GaugeRegular,
-            "本地语音朗读语速",
-            "使用系统离线语音时的播报速率倍率。",
-            0.5, 2.0, 0.1, s.FRandomVoiceLocalVoiceRate, "0.0×",
-            v => SaveSetting("frandom.voice.localVoiceRate", m => m.FRandomVoiceLocalVoiceRate = v)));
-
-        host.Children.Add(CreateToggleExpander(
-            FluentIcons.SparkleRegular,
-            "播放揭晓提示音效",
-            "在点名或抽奖定格时播放轻柔提示音。",
-            s.FRandomAudioBgmEnabled,
-            v => SaveSetting("frandom.audio.bgmEnabled", m => m.FRandomAudioBgmEnabled = v)));
-
-        host.Children.Add(CreateSectionHeader(FluentIcons.DocumentRegular, "趣味播报文案库"));
-
-        host.Children.Add(CreateToggleExpander(
-            FluentIcons.EditFilled,
-            "启用自定义趣味播报文案",
-            "开启后按下方模板组合朗读文案，支持占位符 {name}、{id}、{group}、{prize}。",
-            s.FRandomVoiceTextLibraryEnabled,
-            v => SaveSetting("frandom.voice.textLibraryEnabled", m => m.FRandomVoiceTextLibraryEnabled = v)));
-
-        var rollCallBox = new TextBox
-        {
-            AcceptsReturn = true,
-            Height = 96,
-            Text = string.Join(Environment.NewLine, Store.TextLibrary.RollCallTemplates),
-            PlaceholderText = "点名播报文案（每行一条），如：有请 {name} 同学回答问题！"
-        };
-        var lotteryBox = new TextBox
-        {
-            AcceptsReturn = true,
-            Height = 76,
-            Text = string.Join(Environment.NewLine, Store.TextLibrary.LotteryTemplates),
-            PlaceholderText = "抽奖播报文案（每行一条），如：恭喜抽中 {prize}！"
-        };
-        var seqCheck = new CheckBox
-        {
-            Content = "按顺序轮播文案（取消勾选则随机选取）",
-            IsChecked = Store.TextLibrary.UseSequentialOrder
-        };
-        var libStatus = new TextBlock
-        {
-            FontSize = 12,
-            Foreground = ResolveBrush("TextFillColorSecondaryBrush", "#FF6B7280"),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        var saveLibBtn = new Button
-        {
-            Content = "保存文案库",
-            Classes = { "accent" },
-            Padding = new Thickness(14, 6),
-            CornerRadius = new CornerRadius(6)
-        };
-        saveLibBtn.Click += async (_, _) =>
-        {
-            Store.TextLibrary.UseSequentialOrder = seqCheck.IsChecked == true;
-            Store.TextLibrary.RollCallTemplates = (rollCallBox.Text ?? string.Empty)
-                .Replace("\r\n", "\n", StringComparison.Ordinal)
-                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .ToList();
-            Store.TextLibrary.LotteryTemplates = (lotteryBox.Text ?? string.Empty)
-                .Replace("\r\n", "\n", StringComparison.Ordinal)
-                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .ToList();
-            await Store.SaveTextLibraryAsync();
-            libStatus.Text = $"已保存 {Store.TextLibrary.RollCallTemplates.Count} 条点名文案与 {Store.TextLibrary.LotteryTemplates.Count} 条抽奖文案。";
-        };
-
-        host.Children.Add(CreateExpanderWithBody(
-            FluentIcons.DocumentRegular,
-            "编辑播报模板",
-            $"当前包含 {Store.TextLibrary.RollCallTemplates.Count} 条点名模板与 {Store.TextLibrary.LotteryTemplates.Count} 条抽奖模板。",
-            new StackPanel
-            {
-                Spacing = 8,
-                Children =
-                {
-                    new TextBlock { Text = "点名文案模板", FontSize = 12.5, FontWeight = FontWeight.Medium },
-                    rollCallBox,
-                    new TextBlock { Text = "抽奖文案模板", FontSize = 12.5, FontWeight = FontWeight.Medium, Margin = new Thickness(0, 4, 0, 0) },
-                    lotteryBox,
-                    new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Children = { seqCheck, saveLibBtn, libStatus } }
-                }
-            },
-            isExpanded: true));
-    }
-
-    private void BuildQuickAndFloatPage(StackPanel host)
-    {
-        var s = CurrentSettings;
-        host.Children.Add(CreateSectionHeader(FluentIcons.FlashRegular, "批注栏极速闪抽", isFirst: true));
-
-        host.Children.Add(CreateToggleExpander(
-            FluentIcons.FlashRegular,
-            "批注栏长按「点名」弹出滑轨闪抽",
-            "长按桌面批注栏的点名按钮，左右滑动选择 1–6 人松手即刻揭晓。",
-            s.FRandomLongPressSlideQuickPick,
-            v => SaveSetting("frandom.longPressSlideQuickPick", m => m.FRandomLongPressSlideQuickPick = v)));
-
-        host.Children.Add(CreateSliderExpander(
-            FluentIcons.TimerRegular,
-            "闪抽防误触连点间隔",
-            "避免触控大屏手抖双击连续触发两次闪抽。",
-            0, 3000, 100, s.FRandomQuickPickDebounceMs, "0 ms",
-            v => SaveSetting("frandom.quickPickDebounceMs", m => m.FRandomQuickPickDebounceMs = (int)Math.Round(v))));
-
-        host.Children.Add(CreateSectionHeader(FluentIcons.TargetRegular, "独立迷你点名悬浮窗"));
-
-        host.Children.Add(CreateToggleExpander(
-            FluentIcons.AppsRegular,
-            "显示独立迷你点名悬浮窗",
-            "默认关闭以保持桌面清爽；纯点名场景可单独开启贴边悬浮入口。",
-            s.FRandomStandaloneFloatWindow,
-            v => SaveSetting("frandom.standaloneFloatWindow", m => m.FRandomStandaloneFloatWindow = v)));
-
-        host.Children.Add(CreateSliderExpander(
-            FluentIcons.ColorRegular,
-            "迷你悬浮窗不透明度",
-            "调节独立迷你悬浮窗在桌面上的透明程度。",
-            0.4, 1.0, 0.05, s.FRandomStandaloneFloatOpacity, "0%",
-            v => SaveSetting("frandom.standaloneFloatOpacity", m => m.FRandomStandaloneFloatOpacity = v)));
-    }
-
-    private void BuildLinkagePage(StackPanel host)
-    {
-        var s = CurrentSettings;
-        host.Children.Add(CreateSectionHeader(FluentIcons.PlugConnectedRegular, "ClassFabric 课表联动", isFirst: true));
-
-        var statusDesc = App.CurrentApp.FabricBus.IsConnected
-            ? $"已连接 ClassFabric · 当前学科：{(string.IsNullOrWhiteSpace(Coordinator.ActiveSubjectName) ? "课间或未排课" : Coordinator.ActiveSubjectName)}"
-            : "当前未检测到运行中的 ClassFabric，本地所有点名功能均正常可用。";
-        host.Children.Add(CreateInfoCard(statusDesc));
-
-        host.Children.Add(CreateToggleExpander(
-            FluentIcons.ArrowSyncRegular,
-            "按当前上课学科自动切换名册",
-            "联机时根据课表当前学科，自动切换已绑定该学科的班级或分层名单。",
-            s.FRandomFollowHostSubject,
-            v => SaveSetting("frandom.linkage.followHostSubject", m => m.FRandomFollowHostSubject = v)));
-
-        host.Children.Add(CreateSelectExpander(
-            FluentIcons.ShieldLockRegular,
-            "课间休息时的点名限制",
-            "防止下课期间学生随意点击大屏刷抽人记录。",
-            [
-                (nameof(BreakDrawPolicy.Allow), "允许课间正常点名"),
-                (nameof(BreakDrawPolicy.BlockWithToast), "课间禁用并柔和提示"),
-                (nameof(BreakDrawPolicy.RequireAuth), "课间需要教师验证")
-            ],
-            s.FRandomDrawPolicyInBreak.ToString(),
-            val => SaveSetting("frandom.linkage.drawPolicyInBreak", m => m.FRandomDrawPolicyInBreak = Enum.Parse<BreakDrawPolicy>(val))));
-    }
-
-    private void BuildHistoryManagePage(StackPanel host)
-    {
-        var s = CurrentSettings;
-        host.Children.Add(CreateSectionHeader(FluentIcons.HistoryRegular, "历史留存与维护", isFirst: true));
-
-        host.Children.Add(CreateSliderExpander(
-            FluentIcons.ClockRegular,
-            "历史记录保留天数",
-            "超过设定天数的抽选记录将自动滚动清理。",
-            30, 3650, 30, s.FRandomHistoryRetentionDays, "0 天",
-            v => SaveSetting("frandom.history.retentionDays", m => m.FRandomHistoryRetentionDays = (int)Math.Round(v))));
-
-        var exportStatus = new TextBlock
-        {
-            FontSize = 12,
-            Foreground = ResolveBrush("TextFillColorSecondaryBrush", "#FF6B7280"),
-            IsVisible = false
-        };
-
-        var exportBtn = new Button
-        {
-            Content = "导出 CSV 报表",
-            Classes = { "accent" },
-            Padding = new Thickness(14, 6),
-            CornerRadius = new CornerRadius(6)
-        };
-        exportBtn.Click += async (_, _) =>
-        {
-            var save = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
-            {
-                Title = "导出 FRandom 抽选历史",
-                SuggestedFileName = $"FRandom-History-{DateTime.Now:yyyyMMdd}.csv",
-                DefaultExtension = "csv"
-            });
-            var dest = save?.TryGetLocalPath();
-            if (!string.IsNullOrWhiteSpace(dest))
-            {
-                await Store.ExportHistoryCsvAsync(dest);
-                exportStatus.Text = $"已导出至 {dest}";
-                exportStatus.IsVisible = true;
-            }
-        };
-
-        host.Children.Add(CreateActionExpander(
-            FluentIcons.ArrowDownloadRegular,
-            "导出抽选历史报表",
-            $"当前共留存 {Store.History.Count} 条点名、闪抽与抽奖记录。",
-            exportBtn));
-
-        var clearBtn = new Button
-        {
-            Content = "清空全部历史",
-            Padding = new Thickness(14, 6),
-            CornerRadius = new CornerRadius(6)
-        };
-        clearBtn.Click += async (_, _) =>
-        {
-            var auth = await Security.TryAuthorizeViaHostAsync(SecurityProtectScope.ClearHistory);
-            if (!auth.Authorized)
-            {
-                exportStatus.Text = auth.Message;
-                exportStatus.IsVisible = true;
-                return;
-            }
-            await Store.ClearHistoryAsync();
-            exportStatus.Text = "已清空全部抽选历史记录。";
-            exportStatus.IsVisible = true;
-            RenderCurrentPage();
-        };
-
-        host.Children.Add(CreateActionExpander(
-            FluentIcons.DeleteRegular,
-            "清空历史记录",
-            "清空后无法恢复；若已配置安全保护，将先要求教师授权。",
-            clearBtn));
-
-        host.Children.Add(exportStatus);
-    }
-
-    // 表格与 Fluent 2 组件构建助手
+    // 表格与通用组件构建助手
 
     private Border BuildCleanTableHeader(string colSpec, params string[] headers)
     {
-        var divider = ResolveBrush("DividerStrokeColorDefaultBrush", "#22888888");
+        var divider = ResolveBrush("DividerStrokeColorDefaultBrush", "#22888888", "#26FFFFFF");
         var grid = new Grid { ColumnDefinitions = ColumnDefinitions.Parse(colSpec), MinHeight = 36 };
         for (var i = 0; i < headers.Length; i++)
         {
@@ -1826,7 +1042,7 @@ public sealed partial class FRandomSettingsWindow
                     Text = headers[i],
                     FontSize = 12,
                     FontWeight = FontWeight.Medium,
-                    Foreground = ResolveBrush("TextFillColorSecondaryBrush", "#FF5C5C5C"),
+                    Foreground = ResolveBrush("TextFillColorSecondaryBrush", "#FF5C5C5C", "#FFA1A1AA"),
                     VerticalAlignment = VerticalAlignment.Center
                 }
             });
@@ -1836,7 +1052,7 @@ public sealed partial class FRandomSettingsWindow
         return new Border
         {
             CornerRadius = new CornerRadius(5, 5, 0, 0),
-            Background = ResolveBrush("SolidBackgroundFillColorSecondaryBrush", "#FFF5F5F5"),
+            Background = ResolveBrush("SolidBackgroundFillColorSecondaryBrush", "#FFF5F5F5", "#FF2A2A2D"),
             BorderThickness = new Thickness(0, 0, 0, 1),
             BorderBrush = divider,
             Child = grid

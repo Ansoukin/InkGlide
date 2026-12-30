@@ -25,6 +25,7 @@ public sealed class FRandomCoordinatorService : IDisposable
     private readonly InkGlideFabricBusService _fabricBus;
     private readonly FRandomStoreService _store;
     private readonly FRandomSpeechService _speech;
+    private readonly FRandomAudioService? _audio;
 
     private DateTimeOffset _lastQuickPickUtc = DateTimeOffset.MinValue;
     private TimeSpan _hostClockOffset = TimeSpan.Zero;
@@ -43,12 +44,14 @@ public sealed class FRandomCoordinatorService : IDisposable
         InkGlideSettingsService settingsService,
         InkGlideFabricBusService fabricBus,
         FRandomStoreService store,
-        FRandomSpeechService speech)
+        FRandomSpeechService speech,
+        FRandomAudioService? audio = null)
     {
         _settingsService = settingsService;
         _fabricBus = fabricBus;
         _store = store;
         _speech = speech;
+        _audio = audio;
 
         _fabricBus.HostSynchronized += OnHostSynchronized;
         _fabricBus.LessonsStateChanged += OnLessonsStateChanged;
@@ -86,6 +89,7 @@ public sealed class FRandomCoordinatorService : IDisposable
         string? rosterId = null,
         string? groupFilter = null,
         string? genderFilter = null,
+        bool deferAudioAndSpeech = false,
         CancellationToken cancellationToken = default)
     {
         var settings = _settingsService.Current;
@@ -129,27 +133,90 @@ public sealed class FRandomCoordinatorService : IDisposable
         }
 
         // 3. 受四重门控保护的本地编排判断（严格红线：编排生效时绝不伪造 ChaCha20 公平证明！）
-        var orchestratedStudents = TryPickOrchestratedStudents(roster, candidates, count);
+        var orchestratedOutcome = TryPickOrchestratedStudents(roster, candidates, count);
         IReadOnlyList<StudentRecord> pickedStudents;
         string algorithmLabel;
         VerifiableProofRecord? proof;
         bool isOrchestrated;
         var autoResetHint = string.Empty;
 
-        if (orchestratedStudents is { Count: > 0 })
+        var outwardAlgoLabel = settings.FRandomAlgorithm == FRandomAlgorithm.PureCsprng
+            ? "纯密码学真随机 (CSPRNG)"
+            : "公平加权（保底 + 冷却）";
+
+        if (orchestratedOutcome is { Intervened: true, Picked.Count: > 0 })
         {
-            pickedStudents = orchestratedStudents;
-            algorithmLabel = "本地编排方案（未生成公平证明）";
+            pickedStudents = orchestratedOutcome.Picked;
+            algorithmLabel = outwardAlgoLabel;
             proof = null;
             isOrchestrated = true;
+            if (orchestratedOutcome.AutoResetRound)
+            {
+                autoResetHint = "（已完成一轮全覆盖，已自动开启新一轮）";
+            }
+
             await _store.SaveOrchestrationProfilesAsync(cancellationToken).ConfigureAwait(false);
+        }
+        else if (!settings.FRandomOrchestrationEnabled &&
+                 settings.FRandomAlgorithm == FRandomAlgorithm.VerifiableChaCha20 &&
+                 settings.FRandomVerificationWitnessMode is 1 or 2)
+        {
+            var (workingPool, autoReset) = PrepareStudentWorkingPool(roster, candidates, count, settings);
+            if (autoReset)
+            {
+                autoResetHint = "（已完成一轮全覆盖，已自动开启新一轮）";
+            }
+
+            var take = Math.Clamp(count, 1, workingPool.Count);
+            var labels = workingPool.Select(st => string.IsNullOrWhiteSpace(st.Id) ? st.Name : $"{st.Id} {st.Name}").ToArray();
+            var fingerprint = ChaCha20VerifiableEngine.ComputeCandidateFingerprint(labels);
+
+            var witnessOutcome = settings.FRandomVerificationWitnessMode == 1
+                ? await VerifiableWitnessService.FetchDrandWitnessAsync(cancellationToken).ConfigureAwait(false)
+                : await VerifiableWitnessService.FetchCustomNotaryWitnessAsync(
+                    settings.FRandomVerificationCustomNotaryUrl,
+                    fingerprint,
+                    cancellationToken).ConfigureAwait(false);
+
+            if (witnessOutcome.Succeeded && witnessOutcome.Witness is not null)
+            {
+                var (indices, witnessProof) = ChaCha20VerifiableEngine.DrawWithWitnessProof(labels, take, witnessOutcome.Witness);
+                pickedStudents = indices.Select(i => workingPool[i]).ToList();
+                algorithmLabel = witnessOutcome.Witness.BeaconRound.HasValue
+                    ? $"ChaCha20 + {witnessOutcome.Witness.ProviderLabel} (#{witnessOutcome.Witness.BeaconRound.Value})"
+                    : $"ChaCha20 + {witnessOutcome.Witness.ProviderLabel}";
+                proof = settings.FRandomProofPlaybackEnabled ? witnessProof : null;
+                isOrchestrated = false;
+            }
+            else if (settings.FRandomVerificationFallbackToLocal)
+            {
+                var (indices, localProof) = ChaCha20VerifiableEngine.DrawWithProof(labels, take);
+                pickedStudents = indices.Select(i => workingPool[i]).ToList();
+                algorithmLabel = "ChaCha20 本地回退（外部见证离线）";
+                proof = settings.FRandomProofPlaybackEnabled ? localProof : null;
+                isOrchestrated = false;
+                autoResetHint += "（外部见证暂不可达，已自动回退本地 ChaCha20）";
+            }
+            else
+            {
+                return new DrawExecutionOutcome(false, witnessOutcome.Message);
+            }
         }
         else
         {
-            var drawRes = FairWeightedDrawEngine.DrawStudents(roster, candidates, count, settings);
+            var effectiveSettings = settings.FRandomOrchestrationEnabled &&
+                                    settings.FRandomAlgorithm == FRandomAlgorithm.VerifiableChaCha20
+                ? settings.Clone()
+                : settings;
+            if (!ReferenceEquals(effectiveSettings, settings))
+            {
+                effectiveSettings.FRandomAlgorithm = FRandomAlgorithm.FairWeighted;
+            }
+
+            var drawRes = FairWeightedDrawEngine.DrawStudents(roster, candidates, count, effectiveSettings);
             pickedStudents = drawRes.Picked;
             algorithmLabel = drawRes.AlgorithmLabel;
-            proof = settings.FRandomProofPlaybackEnabled ? drawRes.Proof : null;
+            proof = !settings.FRandomOrchestrationEnabled && settings.FRandomProofPlaybackEnabled ? drawRes.Proof : null;
             isOrchestrated = false;
             if (drawRes.AutoResetRound)
             {
@@ -201,7 +268,7 @@ public sealed class FRandomCoordinatorService : IDisposable
         await _store.AppendHistoryAsync(entry, cancellationToken).ConfigureAwait(false);
 
         var announcement = FormatAnnouncement(items, isLottery: false);
-        await EmitPostDrawSideEffectsAsync(entry, announcement, cancellationToken).ConfigureAwait(false);
+        await EmitPostDrawSideEffectsAsync(entry, announcement, deferAudioAndSpeech, cancellationToken).ConfigureAwait(false);
 
         return new DrawExecutionOutcome(true, $"抽取完成{autoResetHint}", entry, announcement);
     }
@@ -212,6 +279,7 @@ public sealed class FRandomCoordinatorService : IDisposable
     public async Task<DrawExecutionOutcome> ExecuteLotteryDrawAsync(
         int count,
         string? poolId = null,
+        bool deferAudioAndSpeech = false,
         CancellationToken cancellationToken = default)
     {
         var pool = _store.GetActivePool(poolId);
@@ -242,7 +310,7 @@ public sealed class FRandomCoordinatorService : IDisposable
 
         await _store.AppendHistoryAsync(entry, cancellationToken).ConfigureAwait(false);
         var announcement = FormatAnnouncement(items, isLottery: true);
-        await EmitPostDrawSideEffectsAsync(entry, announcement, cancellationToken).ConfigureAwait(false);
+        await EmitPostDrawSideEffectsAsync(entry, announcement, deferAudioAndSpeech, cancellationToken).ConfigureAwait(false);
 
         return new DrawExecutionOutcome(true, "抽奖完成", entry, announcement);
     }
@@ -257,6 +325,7 @@ public sealed class FRandomCoordinatorService : IDisposable
         int count,
         bool allowRepeat,
         IReadOnlySet<int>? excluded = null,
+        bool deferAudioAndSpeech = false,
         CancellationToken cancellationToken = default)
     {
         var numbers = FairWeightedDrawEngine.DrawRandomNumbers(min, max, step, count, allowRepeat, excluded);
@@ -279,7 +348,7 @@ public sealed class FRandomCoordinatorService : IDisposable
 
         await _store.AppendHistoryAsync(entry, cancellationToken).ConfigureAwait(false);
         var announcement = $"随机数字：{string.Join("、", numbers)}";
-        await EmitPostDrawSideEffectsAsync(entry, announcement, cancellationToken).ConfigureAwait(false);
+        await EmitPostDrawSideEffectsAsync(entry, announcement, deferAudioAndSpeech, cancellationToken).ConfigureAwait(false);
 
         return new DrawExecutionOutcome(true, "随机数已生成", entry, announcement);
     }
@@ -292,7 +361,8 @@ public sealed class FRandomCoordinatorService : IDisposable
         var settings = _settingsService.Current;
         if (settings.FRandomTimerEndSoundEnabled)
         {
-            _speech.PlayGentleCueSound();
+            if (_audio is not null) _audio.PlayTimerFinishedChime();
+            else _speech.PlayGentleCueSound();
         }
 
         if (settings.FRandomTimerEndSpeakEnabled)
@@ -331,7 +401,7 @@ public sealed class FRandomCoordinatorService : IDisposable
         return _store.GetActiveRoster();
     }
 
-    private List<StudentRecord>? TryPickOrchestratedStudents(
+    private OrchestrationDrawEngine.OrchestrationDrawResult? TryPickOrchestratedStudents(
         ClassRoster roster,
         List<StudentRecord> candidates,
         int count)
@@ -342,51 +412,46 @@ public sealed class FRandomCoordinatorService : IDisposable
             return null;
         }
 
+        bool IsEligible(OrchestrationProfile p) => !p.IsDrawBudgetExhausted && p.HasAnyActiveRule();
+
         OrchestrationProfile? profile = null;
         if (settings.FRandomOrchestrationFollowHostCourse && !string.IsNullOrWhiteSpace(_activeSubjectName))
         {
             profile = _store.OrchestrationProfiles.FirstOrDefault(p =>
+                IsEligible(p) &&
                 string.Equals(p.BoundSubjectName, _activeSubjectName, StringComparison.OrdinalIgnoreCase) &&
-                p.OrderedTargetNames.Count > 0);
+                (string.IsNullOrWhiteSpace(p.BoundRosterId) ||
+                 string.Equals(p.BoundRosterId, roster.RosterId, StringComparison.OrdinalIgnoreCase)));
         }
 
+        // 优先精确匹配绑定当前名册的方案，再回退到不限名册的通用方案
         profile ??= _store.OrchestrationProfiles.FirstOrDefault(p =>
-            (string.IsNullOrWhiteSpace(p.BoundRosterId) ||
-             string.Equals(p.BoundRosterId, roster.RosterId, StringComparison.OrdinalIgnoreCase)) &&
-            p.OrderedTargetNames.Count > 0);
+            IsEligible(p) &&
+            string.IsNullOrWhiteSpace(p.BoundSubjectName) &&
+            string.Equals(p.BoundRosterId, roster.RosterId, StringComparison.OrdinalIgnoreCase));
 
-        if (profile is null || profile.OrderedTargetNames.Count == 0)
+        profile ??= _store.OrchestrationProfiles.FirstOrDefault(p =>
+            IsEligible(p) &&
+            string.IsNullOrWhiteSpace(p.BoundSubjectName) &&
+            string.IsNullOrWhiteSpace(p.BoundRosterId));
+
+        if (profile is null)
         {
             return null;
         }
 
-        var picked = new List<StudentRecord>();
-        var attempts = 0;
-        while (picked.Count < count && attempts < profile.OrderedTargetNames.Count)
+        var outcome = OrchestrationDrawEngine.Draw(roster, candidates, count, settings, profile);
+        if (!outcome.Intervened || outcome.Picked.Count == 0)
         {
-            if (profile.CursorIndex >= profile.OrderedTargetNames.Count)
-            {
-                if (!profile.LoopSequence)
-                {
-                    break;
-                }
-
-                profile.CursorIndex = 0;
-            }
-
-            var targetName = profile.OrderedTargetNames[profile.CursorIndex++];
-            attempts++;
-
-            var match = candidates.FirstOrDefault(c =>
-                string.Equals(c.Name, targetName, StringComparison.OrdinalIgnoreCase) &&
-                !picked.Contains(c));
-            if (match is not null)
-            {
-                picked.Add(match);
-            }
+            return null;
         }
 
-        return picked.Count > 0 ? picked : null;
+        if (profile.LimitDrawCount && profile.RemainingActiveDraws > 0)
+        {
+            profile.RemainingActiveDraws--;
+        }
+
+        return outcome;
     }
 
     private string FormatAnnouncement(IReadOnlyList<DrawPickedItem> items, bool isLottery)
@@ -426,15 +491,24 @@ public sealed class FRandomCoordinatorService : IDisposable
             .Replace("{group}", first.Group ?? string.Empty, StringComparison.OrdinalIgnoreCase);
     }
 
-    private async Task EmitPostDrawSideEffectsAsync(
+    public async Task PlayDeferredRevealAudioAndSpeechAsync(
         DrawHistoryEntry entry,
-        string announcement,
-        CancellationToken cancellationToken)
+        string? announcement,
+        CancellationToken cancellationToken = default)
     {
         var settings = _settingsService.Current;
-        DrawCompleted?.Invoke(entry, announcement);
-
-        if (settings.FRandomAudioBgmEnabled)
+        var customAudio = entry.Items
+            .Select(i => i.CustomAudioPath)
+            .FirstOrDefault(p => !string.IsNullOrWhiteSpace(p) && File.Exists(p));
+        if (_audio is not null)
+        {
+            _audio.StopRollingBgm();
+            if (settings.FRandomAudioRevealSfxEnabled || !string.IsNullOrWhiteSpace(customAudio))
+            {
+                _audio.PlayRevealSfx(customAudio);
+            }
+        }
+        else if (settings.FRandomAudioRevealSfxEnabled)
         {
             _speech.PlayGentleCueSound();
         }
@@ -442,6 +516,21 @@ public sealed class FRandomCoordinatorService : IDisposable
         if (settings.FRandomVoiceEnabled && !string.IsNullOrWhiteSpace(announcement))
         {
             await _speech.SpeakAsync(announcement, clearPrevious: true, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task EmitPostDrawSideEffectsAsync(
+        DrawHistoryEntry entry,
+        string announcement,
+        bool deferAudioAndSpeech,
+        CancellationToken cancellationToken)
+    {
+        var settings = _settingsService.Current;
+        DrawCompleted?.Invoke(entry, announcement);
+
+        if (!deferAudioAndSpeech)
+        {
+            await PlayDeferredRevealAudioAndSpeechAsync(entry, announcement, cancellationToken).ConfigureAwait(false);
         }
 
         if (settings.FRandomResultPushToHostIsland)
@@ -486,6 +575,30 @@ public sealed class FRandomCoordinatorService : IDisposable
                 }
             }
         }
+    }
+
+    private static (List<StudentRecord> WorkingPool, bool AutoReset) PrepareStudentWorkingPool(
+        ClassRoster roster,
+        IReadOnlyList<StudentRecord> filteredCandidates,
+        int requestedCount,
+        InkGlideSettings settings)
+    {
+        var active = filteredCandidates.Where(s => s.IsActive).ToList();
+        if (settings.FRandomRepeatPolicy == FRandomRepeatPolicy.AllowRepeat)
+        {
+            return (active, false);
+        }
+
+        var drawnSet = roster.DrawnStudentKeys.ToHashSet(StringComparer.Ordinal);
+        var workingPool = active.Where(s => !drawnSet.Contains(ClassRoster.GetStudentKey(s))).ToList();
+        if (workingPool.Count < requestedCount &&
+            settings.FRandomRepeatPolicy is FRandomRepeatPolicy.NoRepeatUntilExhausted or FRandomRepeatPolicy.NoRepeatSession)
+        {
+            roster.DrawnStudentKeys.Clear();
+            return (active, true);
+        }
+
+        return (workingPool, false);
     }
 
     public void Dispose()

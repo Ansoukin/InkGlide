@@ -1,0 +1,249 @@
+<faWindowing:FAAppWindow xmlns="https://github.com/avaloniaui"
+                         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                         xmlns:faWindowing="using:FluentAvalonia.UI.Windowing"
+                         x:Class="InkGlide.Desktop.Views.AvatarCropDialog"
+                         Title="调整头像裁切"
+                         Width="612" Height="500"
+                         CanResize="False"
+                         WindowStartupLocation="CenterOwner"
+                         TransparencyLevelHint="Mica,None"
+                         Background="{DynamicResource SolidBackgroundFillColorBaseBrush}">
+    <Grid RowDefinitions="46,*,Auto">
+        <!-- 标题栏 -->
+        <Grid Grid.Row="0"
+              Margin="20,0,140,0"
+              Background="Transparent"
+              WindowDecorationProperties.ElementRole="TitleBar">
+            <TextBlock x:Name="HeaderTitleText"
+                       Text="调整头像裁切"
+                       FontSize="13.5"
+                       FontWeight="SemiBold"
+                       VerticalAlignment="Center" />
+        </Grid>
+
+        <!-- 主体：左 332×332 裁切舞台 + 底部胶囊缩放条；右真实课堂场景预览 -->
+        <Grid Grid.Row="1"
+              ColumnDefinitions="332,*"
+              ColumnSpacing="22"
+              Margin="22,4,22,12">
+
+            <StackPanel Grid.Column="0" Spacing="10">
+                <!-- 332x332 交互式圆形裁切视口 -->
+                <Border Width="332" Height="332"
+                        CornerRadius="12"
+                        ClipToBounds="True"
+                        Background="#FF18181C"
+                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                        BorderThickness="1">
+                    <Grid x:Name="CropViewport"
+                          Width="332" Height="332"
+                          Background="Transparent"
+                          Cursor="Hand"
+                          PointerPressed="OnViewportPointerPressed"
+                          PointerMoved="OnViewportPointerMoved"
+                          PointerReleased="OnViewportPointerReleased"
+                          PointerCaptureLost="OnViewportPointerCaptureLost"
+                          PointerWheelChanged="OnViewportPointerWheelChanged">
+                        <Canvas Width="332" Height="332" ClipToBounds="True" IsHitTestVisible="False">
+                            <Image x:Name="StageImage" Stretch="Fill" />
+                        </Canvas>
+
+                        <!-- 圆形镂空暗角遮罩 -->
+                        <Path x:Name="CropMaskPath"
+                              Fill="#AA000000"
+                              IsHitTestVisible="False" />
+
+                        <!-- 三分构图辅助线（拖动或缩放时浮现） -->
+                        <Canvas x:Name="GuideLinesCanvas"
+                                Width="332" Height="332"
+                                Opacity="0"
+                                IsHitTestVisible="False">
+                            <Canvas.Transitions>
+                                <Transitions>
+                                    <DoubleTransition Property="Opacity" Duration="0:0:0.16" />
+                                </Transitions>
+                            </Canvas.Transitions>
+                            <Line StartPoint="124,42" EndPoint="124,290" Stroke="#4CFFFFFF" StrokeThickness="1" />
+                            <Line StartPoint="208,42" EndPoint="208,290" Stroke="#4CFFFFFF" StrokeThickness="1" />
+                            <Line StartPoint="42,124" EndPoint="290,124" Stroke="#4CFFFFFF" StrokeThickness="1" />
+                            <Line StartPoint="42,208" EndPoint="290,208" Stroke="#4CFFFFFF" StrokeThickness="1" />
+                        </Canvas>
+
+                        <!-- 柔和双层圆形边界 -->
+                        <Ellipse Width="250" Height="250"
+                                 HorizontalAlignment="Center"
+                                 VerticalAlignment="Center"
+                                 Stroke="#30000000"
+                                 StrokeThickness="3"
+                                 IsHitTestVisible="False" />
+                        <Ellipse Width="248" Height="248"
+                                 HorizontalAlignment="Center"
+                                 VerticalAlignment="Center"
+                                 Stroke="#F2FFFFFF"
+                                 StrokeThickness="1.75"
+                                 IsHitTestVisible="False" />
+                    </Grid>
+                </Border>
+
+                <!-- 紧凑胶囊缩放工具条 -->
+                <Border CornerRadius="8"
+                        Padding="10,6"
+                        BorderThickness="1"
+                        Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}">
+                    <Grid ColumnDefinitions="Auto,*,Auto,42,Auto" ColumnSpacing="6">
+                        <Button x:Name="ZoomOutButton"
+                                Grid.Column="0"
+                                Width="28" Height="28"
+                                Padding="0"
+                                CornerRadius="6"
+                                Background="Transparent"
+                                BorderThickness="0"
+                                ToolTip.Tip="缩小"
+                                Click="OnZoomOutClick" />
+                        <Slider x:Name="ZoomSlider"
+                                Grid.Column="1"
+                                Minimum="1.0"
+                                Maximum="4.0"
+                                SmallChange="0.05"
+                                LargeChange="0.25"
+                                Value="1.0"
+                                VerticalAlignment="Center" />
+                        <Button x:Name="ZoomInButton"
+                                Grid.Column="2"
+                                Width="28" Height="28"
+                                Padding="0"
+                                CornerRadius="6"
+                                Background="Transparent"
+                                BorderThickness="0"
+                                ToolTip.Tip="放大"
+                                Click="OnZoomInClick" />
+                        <TextBlock x:Name="ZoomLabelText"
+                                   Grid.Column="3"
+                                   Text="1.0×"
+                                   FontSize="12"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                        <Button x:Name="ResetCropButton"
+                                Grid.Column="4"
+                                Content="还原"
+                                FontSize="12"
+                                Padding="10,4"
+                                CornerRadius="6"
+                                Click="OnResetClick" />
+                    </Grid>
+                </Border>
+            </StackPanel>
+
+            <!-- 右侧：真实课堂场景预览（点名舞台卡片 + 名册行预览） -->
+            <StackPanel Grid.Column="1" Spacing="12" VerticalAlignment="Top">
+                <TextBlock Text="场景效果预览"
+                           FontSize="12.5"
+                           FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+
+                <!-- 模拟点名大舞台卡片 -->
+                <Border CornerRadius="10"
+                        Padding="16,18"
+                        BorderThickness="1"
+                        Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}">
+                    <StackPanel Spacing="10" HorizontalAlignment="Center">
+                        <Border Width="76" Height="76"
+                                CornerRadius="38"
+                                ClipToBounds="True"
+                                BorderThickness="2"
+                                BorderBrush="{DynamicResource AccentFillColorDefaultBrush}">
+                            <Canvas Width="76" Height="76" ClipToBounds="True">
+                                <Image x:Name="PreviewLargeImage" Stretch="Fill" />
+                            </Canvas>
+                        </Border>
+                        <TextBlock x:Name="PreviewNameText"
+                                   Text="示例同学"
+                                   FontSize="17"
+                                   FontWeight="Bold"
+                                   HorizontalAlignment="Center" />
+                        <Border Padding="8,2"
+                                CornerRadius="999"
+                                HorizontalAlignment="Center"
+                                Background="{DynamicResource ControlFillColorSecondaryBrush}">
+                            <TextBlock Text="点名舞台展示效果"
+                                       FontSize="11"
+                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                        </Border>
+                    </StackPanel>
+                </Border>
+
+                <!-- 模拟名册列表行 -->
+                <Border CornerRadius="10"
+                        Padding="14,12"
+                        BorderThickness="1"
+                        Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}">
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="名册列表效果"
+                                   FontSize="11.5"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                        <Border CornerRadius="7"
+                                Padding="10,7"
+                                Background="{DynamicResource LayerFillColorAltBrush}">
+                            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                <Border Width="30" Height="30"
+                                        CornerRadius="15"
+                                        ClipToBounds="True"
+                                        BorderThickness="1"
+                                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}">
+                                    <Canvas Width="30" Height="30" ClipToBounds="True">
+                                        <Image x:Name="PreviewSmallImage" Stretch="Fill" />
+                                    </Canvas>
+                                </Border>
+                                <TextBlock x:Name="PreviewRowNameText"
+                                           Text="示例同学"
+                                           FontSize="13"
+                                           FontWeight="Medium"
+                                           VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </Border>
+
+                <TextBlock Text="拖动左侧照片调整人脸位置，滚轮或滑块可自由放大缩小。"
+                           FontSize="12"
+                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                           TextWrapping="Wrap"
+                           Margin="2,2,2,0" />
+            </StackPanel>
+        </Grid>
+
+        <!-- 底部操作栏 -->
+        <Border Grid.Row="2"
+                Padding="22,12"
+                BorderThickness="0,1,0,0"
+                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                Background="{DynamicResource LayerFillColorDefaultBrush}">
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+                <TextBlock x:Name="StatusHintText"
+                           Grid.Column="0"
+                           Text="裁切后的圆形头像将自动保存至本地名册库"
+                           FontSize="12"
+                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                           VerticalAlignment="Center" />
+                <Button Grid.Column="1"
+                        Content="取消"
+                        MinWidth="84"
+                        Padding="14,6"
+                        CornerRadius="6"
+                        Click="OnCancelClick" />
+                <Button x:Name="ConfirmButton"
+                        Grid.Column="2"
+                        Content="使用此头像"
+                        Classes="accent"
+                        MinWidth="116"
+                        Padding="16,6"
+                        CornerRadius="6"
+                        Click="OnConfirmClick" />
+            </Grid>
+        </Border>
+    </Grid>
+</faWindowing:FAAppWindow>

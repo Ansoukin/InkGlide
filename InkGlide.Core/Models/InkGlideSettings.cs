@@ -652,11 +652,35 @@ public sealed class InkGlideSettings
     [JsonPropertyName("frandom.audio.bgmEnabled")]
     public bool FRandomAudioBgmEnabled { get; set; }
 
+    [JsonPropertyName("frandom.audio.bgmPath")]
+    public string? FRandomAudioBgmPath { get; set; }
+
+    [JsonPropertyName("frandom.audio.bgmVolume")]
+    public int FRandomAudioBgmVolume { get; set; } = 60;
+
+    [JsonPropertyName("frandom.audio.revealSfxEnabled")]
+    public bool FRandomAudioRevealSfxEnabled { get; set; } = true;
+
+    [JsonPropertyName("frandom.audio.revealSfxPath")]
+    public string? FRandomAudioRevealSfxPath { get; set; }
+
+    [JsonPropertyName("frandom.audio.revealSfxVolume")]
+    public int FRandomAudioRevealSfxVolume { get; set; } = 80;
+
     [JsonPropertyName("frandom.history.retentionDays")]
     public int FRandomHistoryRetentionDays { get; set; } = 180;
 
     [JsonPropertyName("frandom.verification.proofPlayback")]
     public bool FRandomProofPlaybackEnabled { get; set; } = true;
+
+    [JsonPropertyName("frandom.verification.witnessMode")]
+    public int FRandomVerificationWitnessMode { get; set; }
+
+    [JsonPropertyName("frandom.verification.customNotaryUrl")]
+    public string? FRandomVerificationCustomNotaryUrl { get; set; }
+
+    [JsonPropertyName("frandom.verification.fallbackToLocal")]
+    public bool FRandomVerificationFallbackToLocal { get; set; } = true;
 
     [JsonPropertyName("frandom.orchestration.enabled")]
     public bool FRandomOrchestrationEnabled { get; set; }

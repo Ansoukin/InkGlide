@@ -27,63 +27,74 @@ public sealed partial class FRandomSettingsWindow : FAAppWindow
     public const string WindowId = "inkglide.frandom-settings";
 
     private sealed record PageMeta(string Id, string Title, string Subtitle, bool IsFullHeight = false);
-    private sealed record SearchEntry(string PageId, string Title, string Description, string[] Keywords);
+    private sealed record SearchEntry(string PageId, string Title, string Description, string[] Keywords, int? SubTab = null);
 
+    // 精简为 7 个核心导航目的地，消除深层嵌套与多页跳转负担；旧路由 ID 通过 ResolvePageRoute 自动兼容映射。
     private static readonly Dictionary<string, PageMeta> PageCatalog = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["overview"] = new("overview", "概览", "班级名册摘要、近期抽选概况与课表联动状态"),
-        ["basic"] = new("basic", "基础", "简洁模式、窗口置顶与主界面布局偏好"),
-        ["security"] = new("security", "安全设置", "教师口令保护与敏感操作授权规则"),
-        ["verification"] = new("verification", "抽取验证", "公开透明校验凭证与独立重演验算"),
-        ["orchestration"] = new("orchestration", "演示编排", "受多步门控保护的本地公开课演示顺序"),
-        ["draw-strategy"] = new("draw-strategy", "抽取与公平", "抽取动效模式、公平加权轮换、保底覆盖与数字范围"),
-        ["presentation"] = new("presentation", "结果展示", "主舞台排版字号、编号显示、悬浮结果卡与全屏动画"),
-        ["voice-text"] = new("voice-text", "语音与文案", "双轨语音播报、提示音效与自定义趣味文案库"),
-        ["quick-float"] = new("quick-float", "闪抽与悬浮窗", "批注栏长按滑轨闪抽、防误触冷却与独立迷你浮窗"),
-        ["linkage"] = new("linkage", "联动设置", "按课表学科自动切换名册与课间防乱抽限制"),
+        ["overview"] = new("overview", "概览与常规", "名册与抽选态势一览、主界面布局偏好及极速闪抽入口"),
         ["rosters"] = new("rosters", "成员名单", string.Empty, IsFullHeight: true),
-        ["pools"] = new("pools", "抽奖名单", string.Empty, IsFullHeight: true),
-        ["history-manage"] = new("history-manage", "历史记录管理", "历史留存天数、导出 CSV 报表与安全清空")
+        ["pools"] = new("pools", "抽奖奖池", string.Empty, IsFullHeight: true),
+        ["draw-experience"] = new("draw-experience", "抽取与展示", "统一调校抽取动效、公平加权算法、结果舞台样式与课表联动"),
+        ["audio-text"] = new("audio-text", "语音、音效与文案", "双轨语音播报、过程音乐与揭晓音效，以及自定义趣味文案库"),
+        ["verification-history"] = new("verification-history", "公平验证与历史", "ChaCha20 透明随机校验凭证重演、历史留存与报表导出"),
+        ["security-orchestration"] = new("security-orchestration", "安全与保护", "教师身份保护口令与敏感操作权限防护")
     };
 
     private static readonly SearchEntry[] SearchIndex =
     [
-        new("basic", "简洁模式", "仅保留点名、历史记录与设置入口", ["简洁", "精简", "模式"]),
-        new("basic", "控制面板位置", "切换点名按钮栏停靠在右下角或左下角", ["左右", "位置", "控制", "布局"]),
-        new("basic", "主窗口置顶", "保持点名窗口位于普通桌面应用上方", ["置顶", "窗口"]),
-        new("security", "本地教师口令", "保护名册编辑、清空历史与演示编排", ["密码", "口令", "安全", "锁"]),
-        new("verification", "抽取验证与重演", "复核透明随机抽选凭证与结果摘要", ["验证", "校验", "证明", "公平", "重演"]),
-        new("orchestration", "公开课演示编排", "三步确认解锁后按顺序演示抽选", ["编排", "公开课", "演示"]),
-        new("draw-strategy", "抽取动画模式", "切换自动滚动揭晓、手动点击停止或无动画直出", ["动画", "滚动", "停止", "手感"]),
-        new("draw-strategy", "公平加权与保底轮换", "首轮全员覆盖、最大领先差额与冷却轮数", ["公平", "权重", "不重复", "冷却", "算法"]),
-        new("draw-strategy", "抽取数字范围", "设置随机数字模式的默认起止区间", ["数字", "随机数", "区间"]),
-        new("presentation", "主舞台字号与样式", "调整姓名大字字号、编号显示、卡片样式、头像与标签", ["字号", "头像", "卡片", "标签", "编号"]),
-        new("presentation", "悬浮结果卡与全屏动画", "设置闪抽悬浮卡位置、自动关闭与全屏滚动时长", ["悬浮", "全屏", "自动关闭", "岛条"]),
-        new("voice-text", "语音播报与趣味文案", "开启点名朗读、语速调节与自定义播报模板", ["语音", "朗读", "播报", "文案", "音效"]),
-        new("quick-float", "长按滑轨闪抽与迷你窗", "批注栏长按 1–6 人闪抽、防连点冷却与迷你悬浮窗", ["闪抽", "长按", "滑轨", "悬浮窗", "防误触"]),
-        new("linkage", "课表联动与课间策略", "按当前学科自动切换名册，控制课间能否点名", ["课表", "学科", "课间", "联动", "ClassFabric"]),
-        new("rosters", "成员名单", "增删成员、勾选存在状态、导入导出 CSV 与批量头像", ["名单", "名册", "学生", "成员", "导入", "请假", "头像", "旧名册"]),
-        new("pools", "抽奖名单", "管理奖池、新增奖品、调整权重与一键补货", ["抽奖", "奖池", "奖品", "库存"]),
-        new("history-manage", "历史记录管理", "调整保留天数、导出 CSV 报表或清空记录", ["历史", "导出", "清空", "保留"])
+        new("overview", "简洁模式与常规布局", "精简侧栏、窗口置顶、控制面板左右停靠与辅助按钮", ["简洁", "精简", "置顶", "左右", "布局", "常规"]),
+        new("overview", "长按滑轨闪抽与迷你窗", "批注栏长按 1–6 人闪抽、防连点冷却与独立迷你悬浮窗", ["闪抽", "长按", "滑轨", "悬浮窗", "防误触"]),
+        new("rosters", "成员名单管理", "增删成员、请假跳过、导入导出名册与批量头像匹配", ["名单", "名册", "学生", "成员", "导入", "请假", "头像", "Excel"]),
+        new("pools", "抽奖奖池管理", "管理奖池、新增奖品、调整权重与一键补货", ["抽奖", "奖池", "奖品", "库存"]),
+        new("draw-experience", "抽取动画与公平算法", "滚动揭晓模式、多人悬念动效、公平保底轮换与数字区间", ["动画", "滚动", "公平", "权重", "不重复", "冷却", "数字", "区间"], SubTab: 0),
+        new("draw-experience", "舞台样式与结果浮窗", "实时舞台预览、姓名字号、卡片边框、悬浮卡位置与全屏大幕", ["字号", "头像", "卡片", "标签", "编号", "悬浮", "全屏", "岛条"], SubTab: 1),
+        new("draw-experience", "课表联动与课间防护", "按 ClassFabric 当前学科自动切名单、课间防乱抽限制", ["课表", "学科", "课间", "联动", "ClassFabric"], SubTab: 2),
+        new("audio-text", "语音播报与音效", "开启点名朗读、复用宿主语音、语速试听与揭晓提示音", ["语音", "朗读", "播报", "音效", "音乐", "BGM"], SubTab: 0),
+        new("audio-text", "趣味播报文案库", "自定义点名与抽奖播报模板、占位符预览与轮播顺序", ["文案", "模板", "占位符", "播报"], SubTab: 1),
+        new("verification-history", "抽取验证与重演", "复核 ChaCha20 公平校验凭证并独立重演验算", ["验证", "校验", "证明", "公平", "重演", "ChaCha20"], SubTab: 0),
+        new("verification-history", "历史记录与报表导出", "留存天数、导出 CSV 报表与受保护清空记录", ["历史", "导出", "清空", "保留", "报表"], SubTab: 1),
+        new("security-orchestration", "教师口令与安全保护", "保护清空历史与敏感操作，未设本地口令时联动宿主认证", ["密码", "口令", "安全", "锁", "保护"])
     ];
 
     private readonly Dictionary<string, FANavigationViewItem> _navItems = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, FANavigationViewItem> _parentGroups = new(StringComparer.OrdinalIgnoreCase);
     private readonly Stack<string> _backStack = new();
 
-    private string _currentPageId = "basic";
+    private string _currentPageId = "overview";
+    private int _drawExperienceTab;
+    private int _audioTextTab;
+    private int _verificationHistoryTab;
     private string _selectedRosterId = "default";
     private string _rosterSearchKeyword = string.Empty;
     private string _selectedPoolId = "default";
-    private int _orchestrationGateStep;
     private bool _orchestrationSessionUnlocked;
+    private int _stealthTapCount;
+    private DateTimeOffset _lastStealthTapUtc = DateTimeOffset.MinValue;
+    private bool _stealthDialogOpen;
+    private string? _selectedOrchestrationProfileId;
+    private int _orchestrationRuleTab;
+    private string _orchestrationSearchKeyword = string.Empty;
+    private bool _orchestrationOnlyModified;
+    private CancellationTokenSource? _verificationAnimCts;
+    private bool _themeRefreshPending;
 
     private InkGlideSettings CurrentSettings => App.CurrentApp.SettingsService.Current;
     private FRandomStoreService Store => App.CurrentApp.FRandomStore;
     private FRandomCoordinatorService Coordinator => App.CurrentApp.FRandomCoordinator;
     private FRandomSecurityService Security => App.CurrentApp.FRandomSecurity;
 
-    public FRandomSettingsWindow() : this("basic")
+    private bool IsDarkTheme
+    {
+        get
+        {
+            var theme = ActualThemeVariant != ThemeVariant.Default
+                ? ActualThemeVariant
+                : (Application.Current?.ActualThemeVariant ?? ThemeVariant.Light);
+            return theme == ThemeVariant.Dark;
+        }
+    }
+
+    public FRandomSettingsWindow() : this("overview")
     {
     }
 
@@ -95,6 +106,8 @@ public sealed partial class FRandomSettingsWindow : FAAppWindow
 
         TrySetWindowIcon();
         VersionBadgeText.Text = InkGlideBuildInfo.DisplayVersion;
+        VersionBadgeText.PointerPressed += (_, _) => RegisterStealthEntryTap();
+        KeyDown += OnWindowKeyDown;
 
         BackButton.Content = CreateIconText(FluentIcons.ArrowLeftRegular, 14);
         DrawerCloseButton.Content = CreateIconText(FluentIcons.DismissRegular, 14);
@@ -105,20 +118,25 @@ public sealed partial class FRandomSettingsWindow : FAAppWindow
         BuildNavigationTree();
         UpdateThemeToggleIcon();
 
+        ActualThemeVariantChanged += OnThemeChanged;
         App.CurrentApp.ActualThemeVariantChanged += OnThemeChanged;
+        App.CurrentApp.FabricBus.HostAppearanceChanged += OnHostAppearanceChanged;
         Store.DataChanged += OnStoreDataChanged;
         Closed += async (_, _) =>
         {
+            CancelVerificationAnimations();
+            ActualThemeVariantChanged -= OnThemeChanged;
             App.CurrentApp.ActualThemeVariantChanged -= OnThemeChanged;
+            App.CurrentApp.FabricBus.HostAppearanceChanged -= OnHostAppearanceChanged;
             Store.DataChanged -= OnStoreDataChanged;
+            App.CurrentApp.FRandomAudio.StopPreview();
             DebugConsoleService.WriteLog(LogLevel.Information, "FRandomSettings", "FRandom 设置窗口已关闭。");
             await App.CurrentApp.ZOrderManager.UnregisterAsync(WindowId);
         };
 
-        var startPage = !string.IsNullOrWhiteSpace(initialPageId) && PageCatalog.ContainsKey(initialPageId)
-            ? initialPageId
-            : "basic";
-        NavigateToPage(startPage, recordHistory: false);
+        var (resolvedPage, subTab) = ResolvePageRoute(initialPageId);
+        ApplySubTab(resolvedPage, subTab);
+        NavigateToPage(resolvedPage, recordHistory: false);
     }
 
     public void PresentWithContextZOrder(bool elevateAboveCanvas)
@@ -165,24 +183,17 @@ public sealed partial class FRandomSettingsWindow : FAAppWindow
 
     public void NavigateToPage(string pageId, bool recordHistory = true)
     {
-        if (!PageCatalog.ContainsKey(pageId))
-        {
-            pageId = "basic";
-        }
+        var (resolvedId, subTab) = ResolvePageRoute(pageId);
+        ApplySubTab(resolvedId, subTab);
 
-        if (recordHistory && !string.Equals(_currentPageId, pageId, StringComparison.OrdinalIgnoreCase))
+        if (recordHistory && !string.Equals(_currentPageId, resolvedId, StringComparison.OrdinalIgnoreCase))
         {
             _backStack.Push(_currentPageId);
         }
 
-        _currentPageId = pageId;
+        _currentPageId = resolvedId;
         SearchResultsOverlay.IsVisible = false;
         SettingsDrawerOverlay.IsVisible = false;
-
-        if (_parentGroups.TryGetValue(_currentPageId, out var parentGroup))
-        {
-            parentGroup.IsExpanded = true;
-        }
 
         if (_navItems.TryGetValue(_currentPageId, out var navItem))
         {
@@ -194,6 +205,46 @@ public sealed partial class FRandomSettingsWindow : FAAppWindow
 
         RenderCurrentPage();
         ContentScrollViewer.Offset = Vector.Zero;
+    }
+
+    private static (string PageId, int? SubTab) ResolvePageRoute(string? rawId)
+    {
+        if (string.IsNullOrWhiteSpace(rawId))
+        {
+            return ("overview", null);
+        }
+
+        return rawId.Trim().ToLowerInvariant() switch
+        {
+            "overview" or "basic" or "quick-float" => ("overview", null),
+            "rosters" => ("rosters", null),
+            "pools" => ("pools", null),
+            "draw-experience" or "draw-strategy" => ("draw-experience", 0),
+            "presentation" => ("draw-experience", 1),
+            "linkage" => ("draw-experience", 2),
+            "audio-text" or "voice-text" => ("audio-text", null),
+            "verification-history" or "verification" => ("verification-history", 0),
+            "history-manage" => ("verification-history", 1),
+            "security-orchestration" or "security" or "orchestration" => ("security-orchestration", null),
+            _ => ("overview", null)
+        };
+    }
+
+    private void ApplySubTab(string pageId, int? subTab)
+    {
+        if (!subTab.HasValue) return;
+        switch (pageId)
+        {
+            case "draw-experience":
+                _drawExperienceTab = Math.Clamp(subTab.Value, 0, 2);
+                break;
+            case "audio-text":
+                _audioTextTab = Math.Clamp(subTab.Value, 0, 1);
+                break;
+            case "verification-history":
+                _verificationHistoryTab = Math.Clamp(subTab.Value, 0, 1);
+                break;
+        }
     }
 
     private void OpenDrawer(string title, string subtitle, IReadOnlyList<Control> controls)
@@ -213,17 +264,26 @@ public sealed partial class FRandomSettingsWindow : FAAppWindow
     private void OnDrawerScrimPressed(object? sender, PointerPressedEventArgs e) => CloseDrawer();
     private void OnDrawerCloseClick(object? sender, RoutedEventArgs e) => CloseDrawer();
 
-    private void OnThemeChanged(object? sender, EventArgs e) =>
+    private void OnHostAppearanceChanged(SuiteAppearanceSnapshot _) => ScheduleThemeRefresh();
+
+    private void OnThemeChanged(object? sender, EventArgs e) => ScheduleThemeRefresh();
+
+    private void ScheduleThemeRefresh()
+    {
+        if (_themeRefreshPending) return;
+        _themeRefreshPending = true;
         Dispatcher.UIThread.Post(() =>
         {
+            _themeRefreshPending = false;
             UpdateThemeToggleIcon();
             RenderCurrentPage();
-        });
+        }, DispatcherPriority.Background);
+    }
 
     private void OnStoreDataChanged() =>
         Dispatcher.UIThread.Post(() =>
         {
-            if (_currentPageId is "overview" or "verification" or "history-manage")
+            if (_currentPageId is "overview" or "verification-history")
             {
                 RenderCurrentPage();
             }
@@ -247,62 +307,64 @@ public sealed partial class FRandomSettingsWindow : FAAppWindow
         NavView.MenuItems.Clear();
         NavView.FooterMenuItems.Clear();
         _navItems.Clear();
-        _parentGroups.Clear();
 
-        NavView.MenuItems.Add(CreateNavLeaf("overview", "概览", FluentIcons.HomeRegular));
+        NavView.MenuItems.Add(CreateNavLeaf("overview", "概览与常规", FluentIcons.HomeRegular));
+        NavView.MenuItems.Add(new FANavigationViewItemSeparator());
+        NavView.MenuItems.Add(CreateNavLeaf("rosters", "成员名单", FluentIcons.PeopleRegular));
+        NavView.MenuItems.Add(CreateNavLeaf("pools", "抽奖奖池", FluentIcons.GiftRegular));
+        NavView.MenuItems.Add(new FANavigationViewItemSeparator());
+        NavView.MenuItems.Add(CreateNavLeaf("draw-experience", "抽取与展示", FluentIcons.SparkleRegular));
+        NavView.MenuItems.Add(CreateNavLeaf("audio-text", "语音与文案", FluentIcons.Speaker2Regular));
+        NavView.MenuItems.Add(CreateNavLeaf("verification-history", "公平验证与历史", FluentIcons.ShieldCheckmarkRegular));
 
-        NavView.MenuItems.Add(CreateNavGroup("通用设置", FluentIcons.SettingsRegular,
-        [
-            CreateNavLeaf("basic", "基础", FluentIcons.OptionsRegular),
-            CreateNavLeaf("security", "安全设置", FluentIcons.ShieldLockRegular),
-            CreateNavLeaf("verification", "抽取验证", FluentIcons.ShieldCheckmarkRegular),
-            CreateNavLeaf("orchestration", "演示编排", FluentIcons.LockClosedRegular)
-        ]));
-
-        NavView.MenuItems.Add(CreateNavGroup("个性化设置", FluentIcons.ColorRegular,
-        [
-            CreateNavLeaf("presentation", "结果展示", FluentIcons.SparkleRegular),
-            CreateNavLeaf("quick-float", "闪抽与悬浮窗", FluentIcons.FlashRegular)
-        ]));
-
-        NavView.MenuItems.Add(CreateNavLeaf("linkage", "联动设置", FluentIcons.PlugConnectedRegular));
-
-        NavView.MenuItems.Add(CreateNavGroup("名单管理", FluentIcons.PeopleRegular,
-        [
-            CreateNavLeaf("rosters", "成员名单", FluentIcons.PeopleRegular),
-            CreateNavLeaf("pools", "抽奖名单", FluentIcons.GiftRegular)
-        ]));
-
-        NavView.MenuItems.Add(CreateNavGroup("抽取设置", FluentIcons.SparkleRegular,
-        [
-            CreateNavLeaf("draw-strategy", "抽取与公平", FluentIcons.GaugeRegular),
-            CreateNavLeaf("voice-text", "语音与文案", FluentIcons.Speaker2Regular)
-        ]));
-
-        NavView.FooterMenuItems.Add(CreateNavLeaf("history-manage", "历史记录", FluentIcons.HistoryRegular));
+        NavView.FooterMenuItems.Add(CreateNavLeaf("security-orchestration", "安全与保护", FluentIcons.ShieldLockRegular));
+        RefreshDynamicNavigationChrome();
     }
 
-    private FANavigationViewItem CreateNavGroup(
-        string title,
-        string iconGlyph,
-        IReadOnlyList<FANavigationViewItem> children)
+    private void RefreshDynamicNavigationChrome()
     {
-        var group = new FANavigationViewItem
+        var hideVerification = CurrentSettings.FRandomOrchestrationEnabled;
+        if (_navItems.TryGetValue("verification-history", out var vhItem))
         {
-            Content = title,
-            IconSource = CreateNavIconSource(iconGlyph),
-            SelectsOnInvoked = false,
-            IsExpanded = false
-        };
-        foreach (var child in children)
-        {
-            group.MenuItems.Add(child);
-            if (child.Tag is string childId)
-            {
-                _parentGroups[childId] = group;
-            }
+            vhItem.Content = hideVerification ? "抽选历史" : "公平验证与历史";
+            vhItem.IconSource = CreateNavIconSource(
+                hideVerification ? FluentIcons.HistoryRegular : FluentIcons.ShieldCheckmarkRegular);
         }
-        return group;
+
+        SearchBox.PlaceholderText = hideVerification
+            ? "搜索 FRandom 设置、名册或历史..."
+            : "搜索 FRandom 设置、名册或验证...";
+    }
+
+    private void OnWindowKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.O &&
+            e.KeyModifiers.HasFlag(KeyModifiers.Control) &&
+            e.KeyModifiers.HasFlag(KeyModifiers.Shift) &&
+            e.KeyModifiers.HasFlag(KeyModifiers.Alt))
+        {
+            e.Handled = true;
+            _ = TriggerStealthOrchestrationEntryAsync();
+        }
+    }
+
+    private void RegisterStealthEntryTap()
+    {
+        var now = DateTimeOffset.UtcNow;
+        if ((now - _lastStealthTapUtc).TotalMilliseconds > 900)
+        {
+            _stealthTapCount = 0;
+        }
+
+        _lastStealthTapUtc = now;
+        _stealthTapCount++;
+        if (_stealthTapCount < 5)
+        {
+            return;
+        }
+
+        _stealthTapCount = 0;
+        _ = TriggerStealthOrchestrationEntryAsync();
     }
 
     private FANavigationViewItem CreateNavLeaf(string pageId, string title, string iconGlyph)
@@ -334,15 +396,41 @@ public sealed partial class FRandomSettingsWindow : FAAppWindow
 
     private void UpdateThemeToggleIcon()
     {
-        var isDark = ActualThemeVariant == ThemeVariant.Dark;
         ThemeToggleButton.Content = CreateIconText(
-            isDark ? FluentIcons.WeatherSunnyRegular : FluentIcons.WeatherMoonRegular,
+            IsDarkTheme ? FluentIcons.WeatherSunnyRegular : FluentIcons.WeatherMoonRegular,
             15);
+    }
+
+    private void CancelVerificationAnimations()
+    {
+        if (_verificationAnimCts is null) return;
+        try
+        {
+            _verificationAnimCts.Cancel();
+            _verificationAnimCts.Dispose();
+        }
+        catch
+        {
+            // 忽略已释放的取消令牌异常。
+        }
+        finally
+        {
+            _verificationAnimCts = null;
+        }
+    }
+
+    private CancellationToken ResetVerificationAnimationToken()
+    {
+        CancelVerificationAnimations();
+        _verificationAnimCts = new CancellationTokenSource();
+        return _verificationAnimCts.Token;
     }
 
     private void RenderCurrentPage()
     {
-        var meta = PageCatalog.GetValueOrDefault(_currentPageId) ?? PageCatalog["basic"];
+        CancelVerificationAnimations();
+        RefreshDynamicNavigationChrome();
+        var meta = PageCatalog.GetValueOrDefault(_currentPageId) ?? PageCatalog["overview"];
 
         if (meta.IsFullHeight)
         {
@@ -356,17 +444,26 @@ public sealed partial class FRandomSettingsWindow : FAAppWindow
         FullHeightHostGrid.IsVisible = false;
         ContentScrollViewer.IsVisible = true;
         PageBodyPanel.Children.Clear();
-        PageTitleText.Text = meta.Title;
-        PageSubtitleText.Text = meta.Subtitle;
+        if (string.Equals(_currentPageId, "verification-history", StringComparison.OrdinalIgnoreCase) &&
+            CurrentSettings.FRandomOrchestrationEnabled)
+        {
+            PageTitleText.Text = "抽选历史与报表";
+            PageSubtitleText.Text = "查看近期课堂点名与抽奖历史、管理留存天数与导出报表";
+        }
+        else
+        {
+            PageTitleText.Text = meta.Title;
+            PageSubtitleText.Text = meta.Subtitle;
+        }
         BuildPageBody(_currentPageId, PageBodyPanel);
     }
 
-    private void SaveSetting(string key, Action<InkGlideSettings> mutate, bool rebuildPage = false)
+    private async void SaveSetting(string key, Action<InkGlideSettings> mutate, bool rebuildPage = false)
     {
         var next = CurrentSettings.Clone();
         mutate(next);
         DebugConsoleService.WriteLog(LogLevel.Information, "Settings", $"保存 FRandom 设置：{key}");
-        _ = App.CurrentApp.SettingsService.SaveAsync(next, [key]);
+        await App.CurrentApp.SettingsService.SaveAsync(next, [key]);
         if (rebuildPage)
         {
             Dispatcher.UIThread.Post(RenderCurrentPage);
@@ -435,11 +532,15 @@ public sealed partial class FRandomSettingsWindow : FAAppWindow
             return;
         }
 
+        var hideVerification = CurrentSettings.FRandomOrchestrationEnabled;
         var hits = SearchIndex
             .Where(entry =>
-                entry.Title.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                entry.Description.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                entry.Keywords.Any(k => k.Contains(query, StringComparison.OrdinalIgnoreCase)))
+                !(hideVerification &&
+                  string.Equals(entry.PageId, "verification-history", StringComparison.OrdinalIgnoreCase) &&
+                  entry.SubTab == 0) &&
+                (entry.Title.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                 entry.Description.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                 entry.Keywords.Any(k => k.Contains(query, StringComparison.OrdinalIgnoreCase))))
             .Take(8)
             .ToArray();
 
@@ -458,6 +559,7 @@ public sealed partial class FRandomSettingsWindow : FAAppWindow
             foreach (var hit in hits)
             {
                 var targetPage = hit.PageId;
+                var targetTab = hit.SubTab;
                 var btn = new Button
                 {
                     HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -476,7 +578,7 @@ public sealed partial class FRandomSettingsWindow : FAAppWindow
                             {
                                 Text = hit.Description,
                                 FontSize = 11.5,
-                                Foreground = ResolveBrush("TextFillColorSecondaryBrush", "#FF6B7280"),
+                                Foreground = ResolveBrush("TextFillColorSecondaryBrush", "#FF6B7280", "#FFA1A1AA"),
                                 TextTrimming = TextTrimming.CharacterEllipsis
                             }
                         }
@@ -485,6 +587,7 @@ public sealed partial class FRandomSettingsWindow : FAAppWindow
                 btn.Click += (_, _) =>
                 {
                     SearchBox.Text = string.Empty;
+                    ApplySubTab(targetPage, targetTab);
                     NavigateToPage(targetPage);
                 };
                 SearchResultsPanel.Children.Add(btn);
@@ -503,14 +606,26 @@ public sealed partial class FRandomSettingsWindow : FAAppWindow
         }
     }
 
-    private IBrush ResolveBrush(string resourceKey, string fallbackHex)
+    private IBrush ResolveBrush(string resourceKey, string lightFallbackHex, string? darkFallbackHex = null)
     {
+        var theme = ActualThemeVariant != ThemeVariant.Default
+            ? ActualThemeVariant
+            : (Application.Current?.ActualThemeVariant ?? ThemeVariant.Light);
+        if (Resources.TryGetResource(resourceKey, theme, out var ownVal) && ownVal is IBrush ownBrush)
+        {
+            return ownBrush;
+        }
+
         if (Application.Current is { } app &&
-            app.TryFindResource(resourceKey, ActualThemeVariant, out var value) &&
+            app.TryFindResource(resourceKey, theme, out var value) &&
             value is IBrush brush)
         {
             return brush;
         }
-        return new SolidColorBrush(Color.Parse(fallbackHex));
+
+        var fallback = theme == ThemeVariant.Dark
+            ? (darkFallbackHex ?? lightFallbackHex)
+            : lightFallbackHex;
+        return new SolidColorBrush(Color.Parse(fallback));
     }
 }

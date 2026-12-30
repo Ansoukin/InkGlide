@@ -20,6 +20,14 @@ public sealed class FRandomStoreService
     };
 
     private static readonly string[] SupportedImageExts = [".png", ".jpg", ".jpeg", ".webp", ".bmp"];
+    private static readonly string[] SupportedAudioExts = [".mp3", ".wav", ".wma"];
+
+    public sealed record BatchAvatarMatchPreview(
+        StudentRecord Student,
+        string SourceFilePath,
+        string SourceFileName,
+        string MatchReason,
+        bool Selected = true);
 
     private readonly InkGlidePathResolver _paths;
     private readonly InkGlideSettingsService _settingsService;
@@ -203,49 +211,278 @@ public sealed class FRandomStoreService
     }
 
     /// <summary>
-    /// 批量头像导入器：扫描指定文件夹，按「学号」或「姓名」零阻断自动匹配并写入学生头像路径。
+    /// 预览批量头像匹配结果：支持传入文件夹内全部图片或用户多选的图片列表，
+    /// 按「精确学号 → 去前导零学号 → 精确姓名 → 包含学号/姓名」分级匹配。
     /// </summary>
-    public async Task<int> ImportBatchAvatarsAsync(ClassRoster roster, string folderPath, CancellationToken cancellationToken = default)
+    public static List<BatchAvatarMatchPreview> PreviewBatchAvatarMatches(
+        ClassRoster roster,
+        IReadOnlyList<string> imageFilePaths)
     {
-        if (!Directory.Exists(folderPath))
-        {
-            return 0;
-        }
-
-        var files = Directory.EnumerateFiles(folderPath)
-            .Where(f => SupportedImageExts.Contains(Path.GetExtension(f), StringComparer.OrdinalIgnoreCase))
+        var validFiles = imageFilePaths
+            .Where(f => !string.IsNullOrWhiteSpace(f) &&
+                        File.Exists(f) &&
+                        SupportedImageExts.Contains(Path.GetExtension(f), StringComparer.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
+        var fileStems = validFiles
+            .Select(f => (Path: f, Name: Path.GetFileName(f), Stem: Path.GetFileNameWithoutExtension(f).Trim()))
+            .ToList();
+
+        var results = new List<BatchAvatarMatchPreview>();
+        foreach (var student in roster.Students)
+        {
+            var id = student.Id?.Trim() ?? string.Empty;
+            var idNoZero = id.TrimStart('0');
+            var name = student.Name?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(name)) continue;
+
+            (string Path, string Name, string Stem)? hit = null;
+            var reason = string.Empty;
+
+            if (!string.IsNullOrEmpty(id))
+            {
+                hit = fileStems.FirstOrDefault(x => x.Stem.Equals(id, StringComparison.OrdinalIgnoreCase));
+                if (hit.Value.Path is not null) reason = "精确学号";
+            }
+
+            if (hit?.Path is null && !string.IsNullOrEmpty(idNoZero))
+            {
+                hit = fileStems.FirstOrDefault(x => x.Stem.TrimStart('0').Equals(idNoZero, StringComparison.OrdinalIgnoreCase));
+                if (hit.Value.Path is not null) reason = "学号匹配";
+            }
+
+            if (hit?.Path is null)
+            {
+                hit = fileStems.FirstOrDefault(x => x.Stem.Equals(name, StringComparison.OrdinalIgnoreCase));
+                if (hit.Value.Path is not null) reason = "精确姓名";
+            }
+
+            if (hit?.Path is null && name.Length >= 2)
+            {
+                hit = fileStems.FirstOrDefault(x => x.Stem.Contains(name, StringComparison.OrdinalIgnoreCase));
+                if (hit.Value.Path is not null) reason = "文件名含姓名";
+            }
+
+            if (hit?.Path is not null)
+            {
+                results.Add(new BatchAvatarMatchPreview(student, hit.Value.Path, hit.Value.Name, reason, Selected: true));
+            }
+        }
+
+        return results;
+    }
+
+    public static List<string> EnumerateImagesInFolder(string folderPath)
+    {
+        if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath))
+        {
+            return [];
+        }
+
+        return Directory.EnumerateFiles(folderPath)
+            .Where(f => SupportedImageExts.Contains(Path.GetExtension(f), StringComparer.OrdinalIgnoreCase))
+            .ToList();
+    }
+
+    public async Task<int> ApplyBatchAvatarMatchesAsync(
+        ClassRoster roster,
+        IReadOnlyList<BatchAvatarMatchPreview> matches,
+        CancellationToken cancellationToken = default)
+    {
         var avatarStoreDir = Path.Combine(_paths.FRandomDirectory, "avatars", roster.RosterId);
         Directory.CreateDirectory(avatarStoreDir);
 
-        var matched = 0;
-        foreach (var student in roster.Students)
+        var applied = 0;
+        foreach (var match in matches)
         {
-            var hit = files.FirstOrDefault(f =>
+            if (!match.Selected || !File.Exists(match.SourceFilePath)) continue;
+            var ext = Path.GetExtension(match.SourceFilePath);
+            var safeStem = SanitizeFileStem($"{match.Student.Id}_{match.Student.Name}");
+            var destFile = Path.Combine(avatarStoreDir, $"{safeStem}{ext}");
+            if (!string.Equals(Path.GetFullPath(match.SourceFilePath), Path.GetFullPath(destFile), StringComparison.OrdinalIgnoreCase))
             {
-                var stem = Path.GetFileNameWithoutExtension(f).Trim();
-                return (!string.IsNullOrWhiteSpace(student.Id) && stem.Equals(student.Id.Trim(), StringComparison.OrdinalIgnoreCase)) ||
-                       stem.Equals(student.Name.Trim(), StringComparison.OrdinalIgnoreCase);
-            });
-
-            if (hit is null)
-            {
-                continue;
+                File.Copy(match.SourceFilePath, destFile, overwrite: true);
             }
 
-            var destFile = Path.Combine(avatarStoreDir, Path.GetFileName(hit));
-            File.Copy(hit, destFile, overwrite: true);
-            student.AvatarPath = destFile;
-            matched++;
+            match.Student.AvatarPath = destFile;
+            applied++;
         }
 
-        if (matched > 0)
+        if (applied > 0)
         {
             await SaveRostersAsync(syncDefaultPlainText: false, cancellationToken).ConfigureAwait(false);
         }
 
-        return matched;
+        return applied;
+    }
+
+    public async Task<string?> SaveStudentAvatarAsync(
+        ClassRoster roster,
+        StudentRecord student,
+        string? sourceImagePath,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(sourceImagePath) || !File.Exists(sourceImagePath))
+        {
+            student.AvatarPath = null;
+            await SaveRostersAsync(syncDefaultPlainText: false, cancellationToken).ConfigureAwait(false);
+            return null;
+        }
+
+        var avatarStoreDir = Path.Combine(_paths.FRandomDirectory, "avatars", roster.RosterId);
+        Directory.CreateDirectory(avatarStoreDir);
+        var ext = Path.GetExtension(sourceImagePath);
+        var safeStem = SanitizeFileStem($"{student.Id}_{student.Name}");
+        var destFile = Path.Combine(avatarStoreDir, $"{safeStem}{ext}");
+        if (!string.Equals(Path.GetFullPath(sourceImagePath), Path.GetFullPath(destFile), StringComparison.OrdinalIgnoreCase))
+        {
+            File.Copy(sourceImagePath, destFile, overwrite: true);
+        }
+
+        student.AvatarPath = destFile;
+        await SaveRostersAsync(syncDefaultPlainText: false, cancellationToken).ConfigureAwait(false);
+        return destFile;
+    }
+
+    public async Task<string?> SaveStudentCustomAudioAsync(
+        ClassRoster roster,
+        StudentRecord student,
+        string? sourceAudioPath,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(sourceAudioPath) || !File.Exists(sourceAudioPath))
+        {
+            student.CustomAudioPath = null;
+            await SaveRostersAsync(syncDefaultPlainText: false, cancellationToken).ConfigureAwait(false);
+            return null;
+        }
+
+        var ext = Path.GetExtension(sourceAudioPath);
+        if (!SupportedAudioExts.Contains(ext, StringComparer.OrdinalIgnoreCase))
+        {
+            return student.CustomAudioPath;
+        }
+
+        var audioStoreDir = Path.Combine(_paths.FRandomDirectory, "audio", "students", roster.RosterId);
+        Directory.CreateDirectory(audioStoreDir);
+        var safeStem = SanitizeFileStem($"{student.Id}_{student.Name}");
+        var destFile = Path.Combine(audioStoreDir, $"{safeStem}{ext}");
+        if (!string.Equals(Path.GetFullPath(sourceAudioPath), Path.GetFullPath(destFile), StringComparison.OrdinalIgnoreCase))
+        {
+            File.Copy(sourceAudioPath, destFile, overwrite: true);
+        }
+
+        student.CustomAudioPath = destFile;
+        await SaveRostersAsync(syncDefaultPlainText: false, cancellationToken).ConfigureAwait(false);
+        return destFile;
+    }
+
+    /// <summary>
+    /// 批量头像导入器：扫描指定文件夹，按「学号」或「姓名」自动匹配并写入学生头像路径。
+    /// </summary>
+    public async Task<int> ImportBatchAvatarsAsync(ClassRoster roster, string folderPath, CancellationToken cancellationToken = default)
+    {
+        var files = EnumerateImagesInFolder(folderPath);
+        if (files.Count == 0) return 0;
+        var matches = PreviewBatchAvatarMatches(roster, files);
+        return await ApplyBatchAvatarMatchesAsync(roster, matches, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task ExportTextLibraryAsync(string destinationPath, CancellationToken cancellationToken = default)
+    {
+        if (destinationPath.EndsWith(".txt", StringComparison.OrdinalIgnoreCase))
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("# 点名文案模板");
+            foreach (var line in TextLibrary.RollCallTemplates) sb.AppendLine(line);
+            sb.AppendLine();
+            sb.AppendLine("# 抽奖文案模板");
+            foreach (var line in TextLibrary.LotteryTemplates) sb.AppendLine(line);
+            await File.WriteAllTextAsync(destinationPath, sb.ToString(), new UTF8Encoding(false), cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        var json = JsonSerializer.Serialize(TextLibrary, JsonOpts);
+        await File.WriteAllTextAsync(destinationPath, json, new UTF8Encoding(false), cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    public async Task<(int RollCallCount, int LotteryCount)> ImportTextLibraryAsync(
+        string sourcePath,
+        bool replaceExisting,
+        CancellationToken cancellationToken = default)
+    {
+        var raw = await File.ReadAllTextAsync(sourcePath, Encoding.UTF8, cancellationToken).ConfigureAwait(false);
+        List<string> incomingRoll = [];
+        List<string> incomingLottery = [];
+
+        if (sourcePath.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+        {
+            var parsed = JsonSerializer.Deserialize<AnnouncementTextLibrary>(raw, JsonOpts);
+            if (parsed is not null)
+            {
+                incomingRoll = parsed.RollCallTemplates.Where(l => !string.IsNullOrWhiteSpace(l)).Select(l => l.Trim()).ToList();
+                incomingLottery = parsed.LotteryTemplates.Where(l => !string.IsNullOrWhiteSpace(l)).Select(l => l.Trim()).ToList();
+            }
+        }
+        else
+        {
+            var inLottery = false;
+            foreach (var rawLine in raw.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n'))
+            {
+                var line = rawLine.Trim();
+                if (string.IsNullOrEmpty(line)) continue;
+                if (line.StartsWith('#'))
+                {
+                    if (line.Contains("抽奖", StringComparison.OrdinalIgnoreCase)) inLottery = true;
+                    else if (line.Contains("点名", StringComparison.OrdinalIgnoreCase)) inLottery = false;
+                    continue;
+                }
+
+                if (inLottery) incomingLottery.Add(line);
+                else incomingRoll.Add(line);
+            }
+        }
+
+        if (replaceExisting)
+        {
+            if (incomingRoll.Count > 0) TextLibrary.RollCallTemplates = incomingRoll;
+            if (incomingLottery.Count > 0) TextLibrary.LotteryTemplates = incomingLottery;
+        }
+        else
+        {
+            TextLibrary.RollCallTemplates = TextLibrary.RollCallTemplates
+                .Concat(incomingRoll)
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            TextLibrary.LotteryTemplates = TextLibrary.LotteryTemplates
+                .Concat(incomingLottery)
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+        }
+
+        await SaveTextLibraryAsync(cancellationToken).ConfigureAwait(false);
+        return (incomingRoll.Count, incomingLottery.Count);
+    }
+
+    public async Task ResetTextLibraryToDefaultAsync(CancellationToken cancellationToken = default)
+    {
+        TextLibrary = new AnnouncementTextLibrary();
+        await SaveTextLibraryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static string SanitizeFileStem(string raw)
+    {
+        var invalid = Path.GetInvalidFileNameChars();
+        var sb = new StringBuilder(raw.Length);
+        foreach (var ch in raw.Trim())
+        {
+            sb.Append(invalid.Contains(ch) ? '_' : ch);
+        }
+        var cleaned = sb.ToString().Trim('_', ' ');
+        return string.IsNullOrEmpty(cleaned) ? Guid.NewGuid().ToString("N")[..8] : cleaned;
     }
 
     /// <summary>
@@ -333,18 +570,17 @@ public sealed class FRandomStoreService
     public async Task ExportHistoryCsvAsync(string destinationPath, CancellationToken cancellationToken = default)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("时间,模式,来源,学科,算法,是否编排,抽中结果,可验证证明摘要");
+        sb.AppendLine("时间,模式,来源,学科,算法,抽中结果,校验摘要");
         foreach (var h in History)
         {
             var names = string.Join(" / ", h.Items.Select(i => i.DisplayName));
-            var digest = h.VerifiableProof?.ResultDigestSha256 ?? (h.IsOrchestrated ? "编排批次(无公平证明)" : "-");
+            var digest = h.VerifiableProof?.ResultDigestSha256 ?? "-";
             sb.AppendLine(string.Join(",",
                 EscapeCsv(h.TimestampUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")),
                 EscapeCsv(h.Mode.ToString()),
                 EscapeCsv(h.SourceName),
                 EscapeCsv(h.SubjectName ?? "-"),
                 EscapeCsv(h.AlgorithmLabel),
-                h.IsOrchestrated ? "是" : "否",
                 EscapeCsv(names),
                 EscapeCsv(digest)));
         }

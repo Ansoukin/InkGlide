@@ -449,7 +449,8 @@ public sealed class InkGlideFabricBusService : IAsyncDisposable
                 ProvidedCapabilities: caps,
                 QuickLaunchArgs: InkGlideCapabilitiesCatalog.QuickLaunchArgs,
                 BackupInclude: InkGlideCapabilitiesCatalog.BackupIncludePatterns,
-                UpdatedAtUtc: DateTimeOffset.UtcNow);
+                UpdatedAtUtc: DateTimeOffset.UtcNow,
+                IconPath: File.Exists(_paths.AppIconPath) ? _paths.AppIconPath : null);
             await _registryStore.UpsertAsync(entry, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex)

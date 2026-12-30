@@ -317,8 +317,7 @@ public sealed partial class SettingsWindow
                 (SecurityProtectScope.OpenSettings, "打开设置"),
                 (SecurityProtectScope.ResetConfig, "恢复默认设置"),
                 (SecurityProtectScope.ModifyRoster, "修改班级名册"),
-                (SecurityProtectScope.ClearHistory, "清空抽选历史"),
-                (SecurityProtectScope.Orchestration, "编辑演示编排")
+                (SecurityProtectScope.ClearHistory, "清空抽选历史")
             ];
             foreach (var item in scopeItems)
             {

@@ -5,7 +5,6 @@ namespace InkGlide.Platforms.Windows;
 
 public static class Win32DebugConsoleHelper
 {
-    private const uint AttachParentProcess = 0xFFFFFFFF;
     private const int StdOutputHandle = -11;
     private const int StdErrorHandle = -12;
     private const uint EnableVirtualTerminalProcessing = 0x0004;
@@ -13,10 +12,6 @@ public static class Win32DebugConsoleHelper
     private const uint MbOk = 0x00000000;
     private const uint MbIconError = 0x00000010;
     private const uint MbTopMost = 0x00040000;
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool AttachConsole(uint dwProcessId);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -54,13 +49,11 @@ public static class Win32DebugConsoleHelper
             var hasConsole = GetConsoleWindow() != nint.Zero;
             if (!hasConsole)
             {
-                // 优先附加父终端（如 dotnet run / Windows Terminal）；从桌面双击启动时则分配独立控制台窗口。
-                if (!AttachConsole(AttachParentProcess))
+                // 始终分配独立调试控制台，避免通过 AttachConsole(ATTACH_PARENT_PROCESS)
+                // 挂载到宿主应用（如 ClassFabric）的控制台窗口导致日志混流与标题覆盖。
+                if (!AllocConsole())
                 {
-                    if (!AllocConsole())
-                    {
-                        return false;
-                    }
+                    return false;
                 }
             }
 

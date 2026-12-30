@@ -233,7 +233,7 @@ public sealed partial class FRandomResultOverlayWindow : Window
         CardAnnouncementText.IsVisible = !string.IsNullOrWhiteSpace(announcement);
         CardMetaFooterText.Text = entry.VerifiableProof is not null
             ? $"公平校验凭证已记录 · 摘要 {entry.VerifiableProof.ResultDigestSha256[..12]}…"
-            : (entry.IsOrchestrated ? "演示编排批次（未生成公平校验凭证）" : "点按右上角关闭按钮可立即收起");
+            : "点按右上角关闭按钮可立即收起";
 
         var isDark = ActualThemeVariant == ThemeVariant.Dark;
         var scale = Math.Clamp(settings.FRandomResultCardScale, 0.75, 1.6);

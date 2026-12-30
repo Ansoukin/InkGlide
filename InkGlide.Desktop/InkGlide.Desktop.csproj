@@ -38,6 +38,7 @@
     <AvaloniaResource Include="Assets\AppLogo.ico" />
     <AvaloniaResource Include="Assets\AppLogo.png" />
     <AvaloniaResource Include="Assets\AppLogo.svg" />
+    <None Include="Assets\AppLogo.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Always" />
     <None Include="suite-settings-schema.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Always" />
   </ItemGroup>
 

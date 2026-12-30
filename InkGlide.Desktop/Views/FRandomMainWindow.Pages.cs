@@ -170,7 +170,8 @@ public sealed partial class FRandomMainWindow
             {
                 var lo = Math.Min(_numberMin, _numberMax);
                 var hi = Math.Max(_numberMin, _numberMax);
-                var outcome = await Coordinator.ExecuteRandomNumberDrawAsync(lo, hi, 1, _rollCallCount, allowRepeat: false);
+                var outcome = await Coordinator.ExecuteRandomNumberDrawAsync(
+                    lo, hi, 1, _rollCallCount, allowRepeat: false, deferAudioAndSpeech: ShouldDeferInlineRollReveal());
                 if (!outcome.Succeeded)
                 {
                     ShowTransientNotice(outcome.StatusMessage, FAInfoBarSeverity.Warning);
@@ -183,12 +184,14 @@ public sealed partial class FRandomMainWindow
                 return;
             }
 
+            var deferReveal = ShouldDeferInlineRollReveal();
             var drawOutcome = await Coordinator.ExecuteStudentDrawAsync(
                 FRandomDrawMode.RollCall,
                 _rollCallCount,
                 roster.RosterId,
                 _selectedGroup,
-                _selectedGender);
+                _selectedGender,
+                deferAudioAndSpeech: deferReveal);
 
             if (!drawOutcome.Succeeded)
             {
@@ -415,7 +418,10 @@ public sealed partial class FRandomMainWindow
                 return;
             }
 
-            var outcome = await Coordinator.ExecuteLotteryDrawAsync(_lotteryCount, pool.PoolId);
+            var outcome = await Coordinator.ExecuteLotteryDrawAsync(
+                _lotteryCount,
+                pool.PoolId,
+                deferAudioAndSpeech: ShouldDeferInlineRollReveal());
             if (!outcome.Succeeded)
             {
                 ShowTransientNotice(outcome.StatusMessage, FAInfoBarSeverity.Warning);

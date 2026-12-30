@@ -1,17 +1,27 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using InkGlide.FRandom.Models;
 
 namespace InkGlide.FRandom.Engine;
 
 /// <summary>
 /// 纯托管 RFC 7539 ChaCha20 确定性流密码随机引擎与可验证公平证明回放器：
-/// 采用无偏拒绝采样（Rejection Sampling）消除取模偏差，支持独立重演验算。
+/// 采用无偏拒绝采样（Rejection Sampling）消除取模偏差，同时支持本地离线证明（v1）
+/// 与绑定外部随机信标 / 公证服务熵源的见证证明（v2）独立重演验算。
 /// </summary>
 public sealed class ChaCha20VerifiableEngine
 {
     public const string ProtocolId = "InkGlide-ChaCha20-RFC7539-v1";
+    public const string WitnessProtocolId = "InkGlide-ChaCha20-Witness-v2";
+    public const string ProofPackageFormat = "InkGlide-VerifiableProofPackage-v1";
+
+    private static readonly JsonSerializerOptions ProofJsonOptions = new()
+    {
+        WriteIndented = true,
+        PropertyNameCaseInsensitive = true
+    };
 
     private readonly byte[] _key;
     private readonly byte[] _nonce;
@@ -62,7 +72,7 @@ public sealed class ChaCha20VerifiableEngine
     }
 
     /// <summary>
-    /// 执行一次带完整密码学证明包的无重复随机抽样（Fisher-Yates 部分洗牌）。
+    /// 执行一次本地离线可验证随机抽样（v1 协议）。
     /// </summary>
     public static (IReadOnlyList<int> SelectedIndices, VerifiableProofRecord Proof) DrawWithProof(
         IReadOnlyList<string> orderedCandidateLabels,
@@ -75,7 +85,7 @@ public sealed class ChaCha20VerifiableEngine
 
         var selected = RunDeterministicSelection(seed, nonce, n, take);
         var candidateFingerprint = ComputeCandidateFingerprint(orderedCandidateLabels);
-        var resultDigest = ComputeResultDigest(seed, nonce, candidateFingerprint, selected);
+        var resultDigest = ComputeResultDigest(ProtocolId, seed, nonce, candidateFingerprint, selected, witness: null);
 
         var proof = new VerifiableProofRecord(
             Protocol: ProtocolId,
@@ -86,20 +96,78 @@ public sealed class ChaCha20VerifiableEngine
             RequestedCount: take,
             SelectedIndices: selected,
             ResultDigestSha256: resultDigest,
-            GeneratedAtUtc: DateTimeOffset.UtcNow);
+            GeneratedAtUtc: DateTimeOffset.UtcNow,
+            Witness: null);
 
         return (selected, proof);
     }
 
     /// <summary>
-    /// 独立重演验算一条可验证证明记录，确认其候选取样、无偏重排与哈希摘要全部吻合。
+    /// 执行一次绑定外部随机信标或公证熵源的 ChaCha20 见证抽样（v2 协议）：
+    /// 种子与 Nonce 完全由「候选池承诺 + 客户端 Nonce + 外部见证随机数」确定性派生，
+    /// 任何独立第三方均可复算派生过程，防止本机挑种子作弊。
+    /// </summary>
+    public static (IReadOnlyList<int> SelectedIndices, VerifiableProofRecord Proof) DrawWithWitnessProof(
+        IReadOnlyList<string> orderedCandidateLabels,
+        int requestedCount,
+        VerifiableWitnessRecord witness)
+    {
+        var n = orderedCandidateLabels.Count;
+        var take = Math.Clamp(requestedCount, 0, n);
+        var candidateFingerprint = ComputeCandidateFingerprint(orderedCandidateLabels);
+        var (seed, nonce) = DeriveWitnessSeedAndNonce(candidateFingerprint, witness);
+
+        var selected = RunDeterministicSelection(seed, nonce, n, take);
+        var resultDigest = ComputeResultDigest(WitnessProtocolId, seed, nonce, candidateFingerprint, selected, witness);
+
+        var proof = new VerifiableProofRecord(
+            Protocol: WitnessProtocolId,
+            SeedHex: Convert.ToHexString(seed).ToLowerInvariant(),
+            NonceHex: Convert.ToHexString(nonce).ToLowerInvariant(),
+            CandidateFingerprintSha256: candidateFingerprint,
+            OrderedCandidateLabels: orderedCandidateLabels.ToArray(),
+            RequestedCount: take,
+            SelectedIndices: selected,
+            ResultDigestSha256: resultDigest,
+            GeneratedAtUtc: DateTimeOffset.UtcNow,
+            Witness: witness);
+
+        return (selected, proof);
+    }
+
+    public static string ComputeCandidateFingerprint(IReadOnlyList<string> labels)
+    {
+        var canonical = string.Join("\u001F", labels);
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical))).ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// 简版兼容入口：返回布尔结果与汇总说明。
     /// </summary>
     public static (bool IsValid, string Detail) VerifyAndReplay(VerifiableProofRecord proof)
     {
-        if (!string.Equals(proof.Protocol, ProtocolId, StringComparison.Ordinal))
+        var report = VerifyAndReplayDetailed(proof);
+        return (report.IsValid, report.Summary);
+    }
+
+    /// <summary>
+    /// 独立分步重演验算一条证明记录，逐项输出候选池指纹、见证派生、ChaCha20 重演与摘要校验结果。
+    /// </summary>
+    public static ProofVerificationReport VerifyAndReplayDetailed(VerifiableProofRecord proof)
+    {
+        var steps = new List<ProofVerificationStep>();
+        var isV1 = string.Equals(proof.Protocol, ProtocolId, StringComparison.Ordinal);
+        var isV2 = string.Equals(proof.Protocol, WitnessProtocolId, StringComparison.Ordinal);
+        if (!isV1 && !isV2)
         {
-            return (false, $"未知协议标识：{proof.Protocol}");
+            steps.Add(new ProofVerificationStep("协议版本检查", false, $"未知协议标识：{proof.Protocol}"));
+            return new ProofVerificationReport(false, $"未知协议标识：{proof.Protocol}", [], steps);
         }
+
+        steps.Add(new ProofVerificationStep(
+            "协议版本检查",
+            true,
+            isV2 ? "RFC 7539 ChaCha20 + 外部见证派生协议 (v2)" : "RFC 7539 ChaCha20 离线可复现协议 (v1)"));
 
         byte[] seed;
         byte[] nonce;
@@ -110,34 +178,290 @@ public sealed class ChaCha20VerifiableEngine
         }
         catch (FormatException)
         {
-            return (false, "种子或 Nonce 十六进制格式非法。");
+            steps.Add(new ProofVerificationStep("种子与 Nonce 解析", false, "十六进制格式非法。"));
+            return new ProofVerificationReport(false, "种子或 Nonce 十六进制格式非法。", [], steps);
         }
 
         if (seed.Length != 32 || nonce.Length != 12)
         {
-            return (false, "种子或 Nonce 字节长度不符合 RFC 7539 规范。");
+            steps.Add(new ProofVerificationStep("种子与 Nonce 解析", false, "字节长度不符合 RFC 7539（32B / 12B）规范。"));
+            return new ProofVerificationReport(false, "种子或 Nonce 字节长度不符合 RFC 7539 规范。", [], steps);
         }
 
         var recomputedFingerprint = ComputeCandidateFingerprint(proof.OrderedCandidateLabels);
         if (!string.Equals(recomputedFingerprint, proof.CandidateFingerprintSha256, StringComparison.OrdinalIgnoreCase))
         {
-            return (false, "候选人快照指纹不匹配，名单可能已被篡改。");
+            steps.Add(new ProofVerificationStep("候选名单指纹核对", false, "SHA-256 指纹与候选人列表不匹配，名单可能被篡改。"));
+            return new ProofVerificationReport(false, "候选人快照指纹不匹配，名单可能已被篡改。", [], steps);
         }
 
-        var replayed = RunDeterministicSelection(seed, nonce, proof.OrderedCandidateLabels.Count, proof.RequestedCount);
+        steps.Add(new ProofVerificationStep(
+            "候选名单指纹核对",
+            true,
+            $"共 {proof.OrderedCandidateLabels.Count} 位候选人，SHA-256 指纹一致（{recomputedFingerprint[..12]}…）。"));
+
+        if (isV2)
+        {
+            if (proof.Witness is null || string.IsNullOrWhiteSpace(proof.Witness.BeaconRandomnessHex))
+            {
+                steps.Add(new ProofVerificationStep("外部见证种子派生", false, "v2 见证证明缺少外部随机数载荷。"));
+                return new ProofVerificationReport(false, "v2 见证证明缺少外部随机数载荷。", [], steps);
+            }
+
+            var (expectedSeed, expectedNonce) = DeriveWitnessSeedAndNonce(recomputedFingerprint, proof.Witness);
+            var seedMatches = seed.AsSpan().SequenceEqual(expectedSeed) && nonce.AsSpan().SequenceEqual(expectedNonce);
+            if (!seedMatches)
+            {
+                steps.Add(new ProofVerificationStep("外部见证种子派生", false, "Seed / Nonce 与外部见证熵源的确定性派生结果不符。"));
+                return new ProofVerificationReport(false, "外部见证种子派生不一致，种子可能被替换。", [], steps);
+            }
+
+            var roundPart = proof.Witness.BeaconRound.HasValue ? $"轮次 #{proof.Witness.BeaconRound.Value}" : proof.Witness.ProviderLabel;
+            steps.Add(new ProofVerificationStep(
+                "外部见证种子派生",
+                true,
+                $"已复算 {proof.Witness.ProviderLabel}（{roundPart}）与候选承诺的确定性派生，完全吻合。"));
+        }
+
+        var (replayed, drawTrace) = RunDeterministicSelectionWithTrace(
+            seed,
+            nonce,
+            proof.OrderedCandidateLabels,
+            proof.RequestedCount);
         if (!replayed.SequenceEqual(proof.SelectedIndices))
         {
-            return (false, "ChaCha20 确定性重演结果与记录索引不一致。");
-        }
-
-        var recomputedDigest = ComputeResultDigest(seed, nonce, recomputedFingerprint, replayed);
-        if (!string.Equals(recomputedDigest, proof.ResultDigestSha256, StringComparison.OrdinalIgnoreCase))
-        {
-            return (false, "结果摘要校验失败。");
+            steps.Add(new ProofVerificationStep("随机算法重演核对", false, "按相同种子重新推演出的结果与记录不一致。"));
+            return new ProofVerificationReport(false, "重演结果与记录不一致，证明可能已被修改。", [], steps, drawTrace);
         }
 
         var names = replayed.Select(i => proof.OrderedCandidateLabels[i]).ToArray();
-        return (true, $"RFC 7539 ChaCha20 独立重演 100% 一致 · 抽中：{string.Join("、", names)}");
+        steps.Add(new ProofVerificationStep(
+            "随机算法重演核对",
+            true,
+            $"按相同名单与种子完整重算 {replayed.Count} 轮，落点完全一致：{string.Join("、", names)}。"));
+
+        var recomputedDigest = ComputeResultDigest(proof.Protocol, seed, nonce, recomputedFingerprint, replayed, proof.Witness);
+        if (!string.Equals(recomputedDigest, proof.ResultDigestSha256, StringComparison.OrdinalIgnoreCase))
+        {
+            steps.Add(new ProofVerificationStep("防伪摘要核对", false, "防伪摘要不匹配，证明内容可能被改动。"));
+            return new ProofVerificationReport(false, "防伪摘要校验未通过，证明内容可能已被改动。", names, steps, drawTrace);
+        }
+
+        steps.Add(new ProofVerificationStep("防伪摘要核对", true, "完整防伪指纹一致，未发现篡改痕迹。"));
+
+        var modeDesc = isV2 && proof.Witness is not null
+            ? $"已结合公开随机源完成重算核对，结果 100% 一致"
+            : "已完成本地重算核对，结果 100% 一致";
+        return new ProofVerificationReport(true, $"{modeDesc} · 中签：{string.Join("、", names)}", names, steps, drawTrace);
+    }
+
+    public static string SerializeProofPackage(DrawHistoryEntry entry)
+    {
+        if (entry.VerifiableProof is null)
+        {
+            throw new InvalidOperationException("该历史记录不含可验证公平证明。");
+        }
+
+        var pkg = new VerifiableProofPackage(
+            Format: ProofPackageFormat,
+            SourceName: entry.SourceName,
+            SubjectName: entry.SubjectName,
+            AlgorithmLabel: entry.AlgorithmLabel,
+            ExportedAtUtc: DateTimeOffset.UtcNow,
+            PickedNames: entry.Items.Select(i => i.DisplayName).ToArray(),
+            Proof: entry.VerifiableProof);
+
+        return JsonSerializer.Serialize(pkg, ProofJsonOptions);
+    }
+
+    public static bool TryParseProofPackage(string rawJson, out VerifiableProofPackage? package, out string error)
+    {
+        package = null;
+        error = string.Empty;
+        if (string.IsNullOrWhiteSpace(rawJson))
+        {
+            error = "证明文件内容为空。";
+            return false;
+        }
+
+        try
+        {
+            // 同时兼容完整证明信封（VerifiableProofPackage）与裸 VerifiableProofRecord JSON
+            using var doc = JsonDocument.Parse(rawJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                error = "证明文件不是合法的 JSON 对象。";
+                return false;
+            }
+
+            if (doc.RootElement.TryGetProperty("proof", out _) || doc.RootElement.TryGetProperty("Proof", out _))
+            {
+                var parsed = JsonSerializer.Deserialize<VerifiableProofPackage>(rawJson, ProofJsonOptions);
+                if (parsed?.Proof is not null)
+                {
+                    package = parsed;
+                    return true;
+                }
+            }
+
+            var bareProof = JsonSerializer.Deserialize<VerifiableProofRecord>(rawJson, ProofJsonOptions);
+            if (bareProof is not null && !string.IsNullOrWhiteSpace(bareProof.Protocol))
+            {
+                var winners = bareProof.SelectedIndices
+                    .Where(i => i >= 0 && i < bareProof.OrderedCandidateLabels.Count)
+                    .Select(i => bareProof.OrderedCandidateLabels[i])
+                    .ToArray();
+                package = new VerifiableProofPackage(
+                    Format: ProofPackageFormat,
+                    SourceName: "导入的独立证明",
+                    SubjectName: null,
+                    AlgorithmLabel: bareProof.Protocol,
+                    ExportedAtUtc: bareProof.GeneratedAtUtc,
+                    PickedNames: winners,
+                    Proof: bareProof);
+                return true;
+            }
+
+            error = "文件中缺少有效的证明数据结构。";
+            return false;
+        }
+        catch (Exception ex)
+        {
+            error = $"无法解析证明文件：{ex.Message}";
+            return false;
+        }
+    }
+
+    private static (byte[] Seed32, byte[] Nonce12) DeriveWitnessSeedAndNonce(
+        string candidateFingerprint,
+        VerifiableWitnessRecord witness)
+    {
+        var roundToken = witness.BeaconRound?.ToString() ?? string.Empty;
+        var clientNonce = witness.ClientNonceHex ?? string.Empty;
+        var randomness = witness.BeaconRandomnessHex ?? string.Empty;
+
+        var seedInput = $"{WitnessProtocolId}|seed|{candidateFingerprint}|{clientNonce}|{roundToken}|{randomness}";
+        var seed = SHA256.HashData(Encoding.UTF8.GetBytes(seedInput));
+
+        var nonceInput = $"{WitnessProtocolId}|nonce|{randomness}|{clientNonce}|{roundToken}";
+        var nonceHash = SHA256.HashData(Encoding.UTF8.GetBytes(nonceInput));
+        var nonce = nonceHash[..12];
+
+        return (seed, nonce);
+    }
+
+    /// <summary>
+    /// 生成零第三方依赖的独立 Python 3 验算脚本，师生可脱离 InkGlide 在任意 Python 环境亲自重算核对。
+    /// </summary>
+    public static string GenerateStandalonePythonVerifier(VerifiableProofRecord proof)
+    {
+        var candidatesJson = JsonSerializer.Serialize(proof.OrderedCandidateLabels);
+        var indicesJson = JsonSerializer.Serialize(proof.SelectedIndices);
+        var sb = new StringBuilder();
+        sb.AppendLine("# InkGlide 独立随机抽选验算脚本（仅使用 Python 标准库，无需安装任何包）");
+        sb.AppendLine("import hashlib, struct");
+        sb.AppendLine();
+        sb.AppendLine($"CANDIDATES = {candidatesJson}");
+        sb.AppendLine($"SEED_HEX = \"{proof.SeedHex}\"");
+        sb.AppendLine($"NONCE_HEX = \"{proof.NonceHex}\"");
+        sb.AppendLine($"REQUESTED_COUNT = {proof.RequestedCount}");
+        sb.AppendLine($"EXPECTED_INDICES = {indicesJson}");
+        sb.AppendLine($"EXPECTED_FINGERPRINT = \"{proof.CandidateFingerprintSha256}\"");
+        if (proof.Witness is not null)
+        {
+            sb.AppendLine($"WITNESS_ROUND = \"{proof.Witness.BeaconRound?.ToString() ?? string.Empty}\"");
+            sb.AppendLine($"WITNESS_RANDOMNESS = \"{proof.Witness.BeaconRandomnessHex ?? string.Empty}\"");
+            sb.AppendLine($"CLIENT_NONCE = \"{proof.Witness.ClientNonceHex ?? string.Empty}\"");
+        }
+        sb.AppendLine();
+        sb.AppendLine("def rotl32(v, c): return ((v << c) & 0xffffffff) | (v >> (32 - c))");
+        sb.AppendLine("def chacha20_block(key, nonce, counter):");
+        sb.AppendLine("    st = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574,");
+        sb.AppendLine("          *struct.unpack('<8I', key), counter, *struct.unpack('<3I', nonce)]");
+        sb.AppendLine("    x = list(st)");
+        sb.AppendLine("    for _ in range(10):");
+        sb.AppendLine("        for a, b, c, d in [(0,4,8,12),(1,5,9,13),(2,6,10,14),(3,7,11,15),(0,5,10,15),(1,6,11,12),(2,7,8,13),(3,4,9,14)]:");
+        sb.AppendLine("            x[a]=(x[a]+x[b])&0xffffffff; x[d]=rotl32(x[d]^x[a],16)");
+        sb.AppendLine("            x[c]=(x[c]+x[d])&0xffffffff; x[b]=rotl32(x[b]^x[c],12)");
+        sb.AppendLine("            x[a]=(x[a]+x[b])&0xffffffff; x[d]=rotl32(x[d]^x[a],8)");
+        sb.AppendLine("            x[c]=(x[c]+x[d])&0xffffffff; x[b]=rotl32(x[b]^x[c],7)");
+        sb.AppendLine("    return struct.pack('<16I', *[(x[i]+st[i])&0xffffffff for i in range(16)])");
+        sb.AppendLine();
+        sb.AppendLine("fp = hashlib.sha256('\\x1f'.join(CANDIDATES).encode('utf-8')).hexdigest()");
+        sb.AppendLine("assert fp == EXPECTED_FINGERPRINT, f'候选名单指纹不一致: {fp}'");
+        if (proof.Witness is not null)
+        {
+            sb.AppendLine($"derived_seed = hashlib.sha256(f'{WitnessProtocolId}|seed|{{fp}}|{{CLIENT_NONCE}}|{{WITNESS_ROUND}}|{{WITNESS_RANDOMNESS}}'.encode()).hexdigest()");
+            sb.AppendLine($"derived_nonce = hashlib.sha256(f'{WitnessProtocolId}|nonce|{{WITNESS_RANDOMNESS}}|{{CLIENT_NONCE}}|{{WITNESS_ROUND}}'.encode()).hexdigest()[:24]");
+            sb.AppendLine("assert derived_seed == SEED_HEX and derived_nonce == NONCE_HEX, '外部随机源派生种子不匹配!'");
+        }
+        sb.AppendLine("key, nonce, ctr, buf, off = bytes.fromhex(SEED_HEX), bytes.fromhex(NONCE_HEX), 1, b'', 64");
+        sb.AppendLine("def next_u32():");
+        sb.AppendLine("    global ctr, buf, off");
+        sb.AppendLine("    if off + 4 > 64: buf, ctr, off = chacha20_block(key, nonce, ctr), ctr + 1, 0");
+        sb.AppendLine("    val = struct.unpack_from('<I', buf, off)[0]; off += 4; return val");
+        sb.AppendLine("def next_unbiased(bound):");
+        sb.AppendLine("    if bound <= 1: return 0");
+        sb.AppendLine("    th = (1 << 32) % bound");
+        sb.AppendLine("    while True:");
+        sb.AppendLine("        r = next_u32()");
+        sb.AppendLine("        if r >= th: return r % bound");
+        sb.AppendLine();
+        sb.AppendLine("pool, picked = list(range(len(CANDIDATES))), []");
+        sb.AppendLine("for i in range(REQUESTED_COUNT):");
+        sb.AppendLine("    j = i + next_unbiased(len(CANDIDATES) - i)");
+        sb.AppendLine("    pool[i], pool[j] = pool[j], pool[i]");
+        sb.AppendLine("    picked.append(pool[i])");
+        sb.AppendLine("assert picked == EXPECTED_INDICES, f'重演结果不一致: {picked} vs {EXPECTED_INDICES}'");
+        sb.AppendLine("print('独立验算 100% 通过！中签结果：', [CANDIDATES[i] for i in picked])");
+        return sb.ToString();
+    }
+
+    private static (List<int> Selected, List<ProofDrawTraceStep> Trace) RunDeterministicSelectionWithTrace(
+        byte[] seed,
+        byte[] nonce,
+        IReadOnlyList<string> labels,
+        int take)
+    {
+        var candidateCount = labels.Count;
+        var engine = new ChaCha20VerifiableEngine(seed, nonce);
+        var pool = Enumerable.Range(0, candidateCount).ToArray();
+        var selected = new List<int>(take);
+        var trace = new List<ProofDrawTraceStep>(take);
+
+        for (var i = 0; i < take; i++)
+        {
+            var remaining = candidateCount - i;
+            var rawRand = NextUnbiasedWithRaw(engine, remaining, out var offset);
+            var pickIndex = i + offset;
+            (pool[i], pool[pickIndex]) = (pool[pickIndex], pool[i]);
+            var chosen = pool[i];
+            selected.Add(chosen);
+            trace.Add(new ProofDrawTraceStep(i + 1, remaining, rawRand, chosen, labels[chosen]));
+        }
+
+        return (selected, trace);
+    }
+
+    private static uint NextUnbiasedWithRaw(ChaCha20VerifiableEngine engine, int maxExclusive, out int offset)
+    {
+        if (maxExclusive <= 1)
+        {
+            offset = 0;
+            return 0;
+        }
+
+        var bound = (uint)maxExclusive;
+        var threshold = (uint)(0x1_0000_0000UL % bound);
+        while (true)
+        {
+            var r = engine.NextUInt32();
+            if (r >= threshold)
+            {
+                offset = (int)(r % bound);
+                return r;
+            }
+        }
     }
 
     private static List<int> RunDeterministicSelection(byte[] seed, byte[] nonce, int candidateCount, int take)
@@ -157,16 +481,21 @@ public sealed class ChaCha20VerifiableEngine
         return selected;
     }
 
-    private static string ComputeCandidateFingerprint(IReadOnlyList<string> labels)
+    private static string ComputeResultDigest(
+        string protocolId,
+        byte[] seed,
+        byte[] nonce,
+        string candidateFingerprint,
+        IReadOnlyList<int> indices,
+        VerifiableWitnessRecord? witness)
     {
-        var canonical = string.Join("\u001F", labels);
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical))).ToLowerInvariant();
-    }
+        var basePayload = $"{protocolId}|{Convert.ToHexString(seed).ToLowerInvariant()}|{Convert.ToHexString(nonce).ToLowerInvariant()}|{candidateFingerprint}|{string.Join(",", indices)}";
+        if (witness is not null)
+        {
+            basePayload += $"|{witness.WitnessKind}|{witness.BeaconRound}|{witness.BeaconRandomnessHex}|{witness.ClientNonceHex}";
+        }
 
-    private static string ComputeResultDigest(byte[] seed, byte[] nonce, string candidateFingerprint, IReadOnlyList<int> indices)
-    {
-        var payload = $"{ProtocolId}|{Convert.ToHexString(seed).ToLowerInvariant()}|{Convert.ToHexString(nonce).ToLowerInvariant()}|{candidateFingerprint}|{string.Join(",", indices)}";
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload))).ToLowerInvariant();
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(basePayload))).ToLowerInvariant();
     }
 
     private static void GenerateBlock(byte[] key, byte[] nonce, uint counter, byte[] output)

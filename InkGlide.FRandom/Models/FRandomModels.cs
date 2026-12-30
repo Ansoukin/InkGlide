@@ -95,6 +95,47 @@ public sealed record DrawPickedItem(
     string? CustomAudioPath = null);
 
 /// <summary>
+/// 外部随机信标或公证服务见证信息（支持 League of Entropy drand 公开信标与自定义公证端点）。
+/// </summary>
+public sealed record VerifiableWitnessRecord(
+    string WitnessKind,
+    string ProviderLabel,
+    string? EndpointUrl,
+    long? BeaconRound,
+    string? BeaconRandomnessHex,
+    string? BeaconSignatureHex,
+    string? ClientNonceHex,
+    DateTimeOffset CommittedAtUtc);
+
+/// <summary>
+/// 证明独立验算的分步核对条目。
+/// </summary>
+public sealed record ProofVerificationStep(
+    string Title,
+    bool Passed,
+    string Detail);
+
+/// <summary>
+/// ChaCha20 单轮重演轨迹（供透明展示每轮无偏随机数与落点索引）。
+/// </summary>
+public sealed record ProofDrawTraceStep(
+    int RoundIndex,
+    int RemainingPoolSize,
+    uint RawRandomUInt32,
+    int SelectedCandidateIndex,
+    string CandidateLabel);
+
+/// <summary>
+/// 证明独立验算完整报告。
+/// </summary>
+public sealed record ProofVerificationReport(
+    bool IsValid,
+    string Summary,
+    IReadOnlyList<string> ReplayedWinners,
+    IReadOnlyList<ProofVerificationStep> Steps,
+    IReadOnlyList<ProofDrawTraceStep>? DrawTrace = null);
+
+/// <summary>
 /// RFC 7539 ChaCha20 可验证公平抽选证明包。
 /// 严格诚信红线：凡编排干预的抽选严禁生成或伪造本对象。
 /// </summary>
@@ -107,7 +148,20 @@ public sealed record VerifiableProofRecord(
     int RequestedCount,
     IReadOnlyList<int> SelectedIndices,
     string ResultDigestSha256,
-    DateTimeOffset GeneratedAtUtc);
+    DateTimeOffset GeneratedAtUtc,
+    VerifiableWitnessRecord? Witness = null);
+
+/// <summary>
+/// 可跨设备导出与导入独立验算的证明信封文件格式（.igproof.json）。
+/// </summary>
+public sealed record VerifiableProofPackage(
+    string Format,
+    string SourceName,
+    string? SubjectName,
+    string AlgorithmLabel,
+    DateTimeOffset ExportedAtUtc,
+    IReadOnlyList<string> PickedNames,
+    VerifiableProofRecord Proof);
 
 /// <summary>
 /// 单次抽选历史记录。
@@ -149,7 +203,7 @@ public sealed class AnnouncementTextLibrary
 }
 
 /// <summary>
-/// 受四重门控保护的本地课堂编排规则方案（支持按 ClassFabric 学科自动切换）。
+/// 受四重门控保护的本地课堂编排规则方案（支持隐藏倍率、必中、固定队列、排斥豁免、本轮延后与按学科自动切换）。
 /// </summary>
 public sealed class OrchestrationProfile
 {
@@ -157,7 +211,64 @@ public sealed class OrchestrationProfile
     public string Name { get; set; } = "公开课默认编排方案";
     public string? BoundSubjectName { get; set; }
     public string? BoundRosterId { get; set; }
+
+    // 五类独立规则开关（必中与固定队列在交互层面互斥，保留各自名单数据）
+    public bool EnableHiddenWeights { get; set; } = true;
+    public bool EnableExcluded { get; set; } = true;
+    public bool EnableDeferred { get; set; } = true;
+    public bool EnableGuaranteed { get; set; }
+    public bool EnableOrderedQueue { get; set; } = true;
+
+    /// <summary>隐藏概率倍率（键为学生姓名，值范围为 0..100；1 为正常，0 表示沉底排在末尾）。</summary>
+    public Dictionary<string, double> HiddenMultipliers { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>排斥豁免名单：全局不参与抽选，主名册仍保持正常在册显示。</summary>
+    public List<string> ExcludedTargetNames { get; set; } = [];
+
+    /// <summary>本轮延后名单：当前轮次暂不抽中，进入新一轮后可自动恢复。</summary>
+    public List<string> DeferredTargetNames { get; set; } = [];
+
+    /// <summary>本轮必中名单：本轮优先排在最前（多人时按隐藏倍率加权采样）。</summary>
+    public List<string> GuaranteedTargetNames { get; set; } = [];
+
+    /// <summary>固定出场队列：按列表顺序依次出场。</summary>
     public List<string> OrderedTargetNames { get; set; } = [];
+
     public int CursorIndex { get; set; }
     public bool LoopSequence { get; set; }
+    public bool AutoClearDeferOnRoundReset { get; set; } = true;
+
+    /// <summary>是否限制本方案仅生效指定次数（耗尽后自动回退正常公平抽取）。</summary>
+    public bool LimitDrawCount { get; set; }
+
+    /// <summary>开启次数限制时的剩余生效次数。</summary>
+    public int RemainingActiveDraws { get; set; } = 3;
+
+    public bool IsDrawBudgetExhausted => LimitDrawCount && RemainingActiveDraws <= 0;
+
+    public void SetOrderedQueueEnabled(bool enabled)
+    {
+        EnableOrderedQueue = enabled;
+        if (enabled) EnableGuaranteed = false;
+    }
+
+    public void SetGuaranteedEnabled(bool enabled)
+    {
+        EnableGuaranteed = enabled;
+        if (enabled) EnableOrderedQueue = false;
+    }
+
+    public bool HasAnyActiveRule()
+    {
+        if (EnableHiddenWeights && HiddenMultipliers.Values.Any(v => Math.Abs(v - 1.0) > 0.0001))
+        {
+            return true;
+        }
+
+        if (EnableExcluded && ExcludedTargetNames.Count > 0) return true;
+        if (EnableDeferred && DeferredTargetNames.Count > 0) return true;
+        if (EnableGuaranteed && GuaranteedTargetNames.Count > 0) return true;
+        if (EnableOrderedQueue && OrderedTargetNames.Count > 0) return true;
+        return false;
+    }
 }
