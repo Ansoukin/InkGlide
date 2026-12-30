@@ -13,7 +13,8 @@ public enum InkGlideLaunchTarget
     OpenSettings = 5,
     OpenFile = 6,
     SuiteBootstrap = 7,
-    RestoreSession = 8
+    RestoreSession = 8,
+    CrashReport = 9
 }
 
 /// <summary>
@@ -29,6 +30,9 @@ public sealed record InkGlideLaunchOptions
     public bool Portable { get; init; }
     public string? DataDirectoryOverride { get; init; }
     public bool ForceOobe { get; init; }
+    public bool EnableConsole { get; init; }
+    public string? CrashReportPath { get; init; }
+    public int? HungProcessId { get; init; }
 
     public static InkGlideLaunchOptions Parse(string[] args)
     {
@@ -40,6 +44,9 @@ public sealed record InkGlideLaunchOptions
         var portable = false;
         string? dataDir = null;
         var forceOobe = false;
+        var enableConsole = false;
+        string? crashReportPath = null;
+        int? hungProcessId = null;
 
         for (var i = 0; i < args.Length; i++)
         {
@@ -110,6 +117,26 @@ public sealed record InkGlideLaunchOptions
                 case "--oobe":
                     forceOobe = true;
                     break;
+                case "--console":
+                case "--diagnostic":
+                case "-d":
+                    enableConsole = true;
+                    break;
+                case "--crash-report":
+                    target = InkGlideLaunchTarget.CrashReport;
+                    if (i + 1 < args.Length)
+                    {
+                        crashReportPath = args[i + 1];
+                        i++;
+                    }
+                    break;
+                case "--hung-pid":
+                    if (i + 1 < args.Length && int.TryParse(args[i + 1], out var parsedPid) && parsedPid > 0)
+                    {
+                        hungProcessId = parsedPid;
+                        i++;
+                    }
+                    break;
                 default:
                     if (!arg.StartsWith("--", StringComparison.Ordinal) &&
                         arg.EndsWith(".uink", StringComparison.OrdinalIgnoreCase))
@@ -130,7 +157,10 @@ public sealed record InkGlideLaunchOptions
             RestoreSessionPath = restoreSessionPath,
             Portable = portable,
             DataDirectoryOverride = dataDir,
-            ForceOobe = forceOobe
+            ForceOobe = forceOobe,
+            EnableConsole = enableConsole,
+            CrashReportPath = crashReportPath,
+            HungProcessId = hungProcessId
         };
     }
 }

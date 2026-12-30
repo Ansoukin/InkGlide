@@ -75,6 +75,8 @@
                             <MenuItem x:Name="MenuRerunOobe" Header="重新打开欢迎向导" Click="OnRerunOobeClick" />
                             <MenuItem x:Name="MenuOpenDataDir" Header="打开配置数据目录" Click="OnOpenDataDirClick" />
                             <MenuItem x:Name="MenuDebugDiag" Header="打开运行日志" IsVisible="False" Click="OnDebugDiagClick" />
+                            <MenuItem x:Name="MenuTestCrash" Header="模拟触发崩溃弹窗" IsVisible="False" Click="OnTestCrashClick" />
+                            <MenuItem x:Name="MenuTestHang" Header="模拟 UI 卡死（测试无响应兜底）" IsVisible="False" Click="OnTestHangClick" />
                             <Separator />
                             <MenuItem x:Name="MenuRestartApp" Header="重启 InkGlide" Click="OnRestartAppClick" />
                             <MenuItem x:Name="MenuExitApp" Header="退出 InkGlide" Click="OnExitAppClick" />

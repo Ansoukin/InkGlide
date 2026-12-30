@@ -1,0 +1,114 @@
+<faWindowing:FAAppWindow xmlns="https://github.com/avaloniaui"
+                         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                         xmlns:fa="using:FluentAvalonia.UI.Controls"
+                         xmlns:faWindowing="using:FluentAvalonia.UI.Windowing"
+                         xmlns:controls="using:InkGlide.Desktop.Controls"
+                         x:Class="InkGlide.Desktop.Views.CrashWindow"
+                         Title="InkGlide 崩溃报告"
+                         Width="800" Height="460"
+                         MinWidth="660" MinHeight="380"
+                         Topmost="True"
+                         WindowStartupLocation="CenterScreen"
+                         TransparencyLevelHint="Mica,None"
+                         Background="{DynamicResource SolidBackgroundFillColorBaseBrush}">
+    <Grid RowDefinitions="40,*,Auto">
+        <!-- 顶部标题栏 -->
+        <Grid Grid.Row="0"
+              Margin="14,0,148,0"
+              Background="Transparent"
+              WindowDecorationProperties.ElementRole="TitleBar">
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <controls:BrandLogoIcon Width="16" Height="16" VerticalAlignment="Center" />
+                <TextBlock Text="InkGlide 崩溃报告" FontSize="12.5" VerticalAlignment="Center" />
+            </StackPanel>
+        </Grid>
+
+        <!-- 主内容区（完全对齐 ClassFabric 崩溃窗口排版结构） -->
+        <Grid Grid.Row="1"
+              Margin="20,4,20,10"
+              RowDefinitions="Auto,Auto,*,Auto"
+              RowSpacing="8">
+            <TextBlock x:Name="TitleHeaderText"
+                       Grid.Row="0"
+                       Text="InkGlide 发生错误 ヽ(*。&gt;Д&lt;)o゜"
+                       FontSize="24"
+                       FontWeight="SemiBold"
+                       TextWrapping="Wrap"
+                       Margin="0,2,0,4" />
+
+            <TextBlock x:Name="SummaryText"
+                       Grid.Row="1"
+                       FontSize="13.5"
+                       TextWrapping="Wrap"
+                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                       Text="InkGlide 碰到了严重错误而无法正常运行。您可以保存下方的错误信息并向他人寻求帮助。如果您认为这是由软件本身的错误所致，请点击下方“反馈问题”按钮。" />
+
+            <Border Grid.Row="2"
+                    CornerRadius="6"
+                    BorderThickness="1"
+                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                    Background="{DynamicResource LayerFillColorDefaultBrush}">
+                <TextBox x:Name="CrashInfoBox"
+                         FontFamily="Consolas, Cascadia Mono, Segoe UI"
+                         FontSize="12.5"
+                         BorderThickness="0"
+                         Background="Transparent"
+                         Padding="12,10"
+                         AcceptsReturn="True"
+                         IsReadOnly="True"
+                         TextWrapping="Wrap"
+                         VerticalContentAlignment="Top"
+                         ScrollViewer.VerticalScrollBarVisibility="Auto" />
+            </Border>
+
+            <fa:FAInfoBar x:Name="CriticalInfoBar"
+                          Grid.Row="3"
+                          IsOpen="False"
+                          IsVisible="False"
+                          IsClosable="False"
+                          Severity="Error"
+                          Message="这个异常无法被忽略，您需要重启或退出应用。很抱歉对您的使用造成不便。" />
+        </Grid>
+
+        <!-- 底部动作栏：左侧恢复操作，右侧复制与反馈 -->
+        <Border Grid.Row="2"
+                BorderThickness="0,1,0,0"
+                BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                Background="{DynamicResource SolidBackgroundFillColorSecondaryBrush}"
+                Padding="16,11">
+            <Grid ColumnDefinitions="Auto,*,Auto">
+                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <Button x:Name="DebugButton"
+                            Padding="12,6"
+                            CornerRadius="6"
+                            IsVisible="False"
+                            Click="OnDebugClick" />
+                    <Button x:Name="IgnoreButton"
+                            Padding="12,6"
+                            CornerRadius="6"
+                            Click="OnIgnoreClick" />
+                    <Button x:Name="ExitButton"
+                            Padding="12,6"
+                            CornerRadius="6"
+                            Click="OnExitClick" />
+                    <Button x:Name="RestartButton"
+                            Classes="accent"
+                            Padding="14,6"
+                            CornerRadius="6"
+                            Click="OnRestartClick" />
+                </StackPanel>
+
+                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <Button x:Name="CopyButton"
+                            Padding="12,6"
+                            CornerRadius="6"
+                            Click="OnCopyClick" />
+                    <Button x:Name="FeedbackButton"
+                            Padding="12,6"
+                            CornerRadius="6"
+                            Click="OnFeedbackClick" />
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</faWindowing:FAAppWindow>

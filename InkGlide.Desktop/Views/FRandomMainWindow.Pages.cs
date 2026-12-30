@@ -1,1683 +1,1562 @@
-using System.Globalization;
 using Avalonia;
+using Avalonia.Animation;
+using Avalonia.Animation.Easings;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
-using Avalonia.Controls.Shapes;
 using Avalonia.Layout;
 using Avalonia.Media;
-using Avalonia.Platform.Storage;
+using Avalonia.Media.Imaging;
+using Avalonia.Threading;
 using ClassIsland.Suite.Ui;
 using ClassIsland.Suite.Ui.Icons;
+using FluentAvalonia.UI.Controls;
 using InkGlide.Core.Models;
-using InkGlide.FRandom.Engine;
-using InkGlide.FRandom.Migration;
+using InkGlide.Desktop.Services;
 using InkGlide.FRandom.Models;
-using InkGlide.FRandom.Services;
+using Microsoft.Extensions.Logging;
 
 namespace InkGlide.Desktop.Views;
 
-/// <summary>
-/// 课堂点名与计时主窗体 8 个功能模块的具体页面构建与交互逻辑。
-/// </summary>
 public sealed partial class FRandomMainWindow
 {
-    private void BuildFRandomTabBody(string tabId, StackPanel host)
+    private static readonly Color[] StageAvatarPalette =
+    [
+        Color.Parse("#FF2563EB"),
+        Color.Parse("#FF0D9488"),
+        Color.Parse("#FF7C3AED"),
+        Color.Parse("#FFD97706"),
+        Color.Parse("#FFDB2777"),
+        Color.Parse("#FF0284C7")
+    ];
+
+    // 点名页（含「抽取数字」模式）
+
+    private Control BuildRollCallPage()
     {
-        switch (tabId)
+        var isNumberMode = string.Equals(_selectedRosterId, NumberModeRosterTag, StringComparison.Ordinal);
+        var roster = isNumberMode ? Store.GetActiveRoster() : Store.GetActiveRoster(_selectedRosterId);
+        if (!isNumberMode)
         {
-            case "rollcall":
-                BuildRollCallTab(host);
-                break;
-            case "quickdraw":
-                BuildQuickDrawTab(host);
-                break;
-            case "lottery":
-                BuildLotteryTab(host);
-                break;
-            case "randomnum":
-                BuildRandomNumberTab(host);
-                break;
-            case "timer":
-                BuildTimerTab(host);
-                break;
-            case "history":
-                BuildHistoryTab(host);
-                break;
-            case "proof":
-                BuildProofPlaybackTab(host);
-                break;
-            case "orchestration":
-                BuildOrchestrationAndTextLibTab(host);
-                break;
+            _selectedRosterId = roster.RosterId;
         }
-    }
 
-    // 课堂点名
-
-    private void BuildRollCallTab(StackPanel host)
-    {
-        var roster = Store.GetActiveRoster(_selectedRosterId);
-        _selectedRosterId = roster.RosterId;
-        var isSimple = App.CurrentApp.SettingsService.Current.FRandomSimpleModeEnabled;
-        var activeStudents = roster.Students.Where(s => s.IsActive).ToList();
+        var filteredStudents = GetFilteredStudents(roster);
         var drawnSet = roster.DrawnStudentKeys.ToHashSet(StringComparer.Ordinal);
-        var remainingCount = activeStudents.Count(s => !drawnSet.Contains(ClassRoster.GetStudentKey(s)));
-        var drawnCount = Math.Max(0, activeStudents.Count - remainingCount);
-        var algoLabel = App.CurrentApp.SettingsService.Current.FRandomAlgorithm switch
+        var remainingStudents = filteredStudents
+            .Where(s => !drawnSet.Contains(ClassRoster.GetStudentKey(s)))
+            .ToList();
+
+        var maxCount = isNumberMode
+            ? Math.Max(1, Math.Min(50, _numberMax - _numberMin + 1))
+            : Math.Max(1, filteredStudents.Count);
+        _rollCallCount = Math.Clamp(_rollCallCount, 1, maxCount);
+
+        var stageContent = BuildResultStage(
+            items: _lastRollCallItems,
+            emptyHint: isNumberMode
+                ? $"准备就绪（数字区间 {_numberMin} – {_numberMax}）"
+                : (filteredStudents.Count > 0 ? "准备就绪" : "当前筛选下暂无在册成员"));
+        _stageHostContainer = new Border
         {
-            FRandomAlgorithm.FairWeighted => "公平加权轮换",
-            FRandomAlgorithm.PureCsprng => "纯真随机",
-            FRandomAlgorithm.VerifiableChaCha20 => "公开透明可验证随机",
-            _ => "公平轮换"
+            Background = Brushes.Transparent,
+            Child = stageContent
+        };
+        var stage = _stageHostContainer;
+
+        var controlColumn = BuildRollCallControlColumn(
+            isNumberMode,
+            roster,
+            filteredStudents,
+            remainingStudents,
+            maxCount);
+
+        var onLeft = CurrentSettings.FRandomControlPanelOnLeft;
+        var root = new Grid { ColumnDefinitions = ColumnDefinitions.Parse("Auto,*,Auto") };
+        var scaledControlHost = new Viewbox
+        {
+            Width = 236,
+            StretchDirection = StretchDirection.Both,
+            Child = controlColumn
         };
 
-        host.Children.Add(CreatePageHeader("课堂随机点名",
-            $"当前名册：{roster.Name} · 在册 {activeStudents.Count} 人 · 本轮剩余 {remainingCount} 人 · {algoLabel}"));
-
-        // 主舞台卡片
-        var stageStack = new StackPanel { Spacing = 16 };
-
-        // 顶部筛选条与本轮进度条
-        if (!isSimple)
+        if (onLeft)
         {
-            var topGrid = new Grid { ColumnDefinitions = ColumnDefinitions.Parse("*,Auto") };
-            var filterRow = new WrapPanel { Orientation = Orientation.Horizontal };
-
-            var rosterCombo = new ComboBox { MinWidth = 152, Margin = new Thickness(0, 0, 8, 4) };
-            for (var i = 0; i < Store.Rosters.Count; i++)
-            {
-                rosterCombo.Items.Add(new ComboBoxItem { Content = Store.Rosters[i].Name, Tag = Store.Rosters[i].RosterId });
-                if (string.Equals(Store.Rosters[i].RosterId, roster.RosterId, StringComparison.OrdinalIgnoreCase))
-                {
-                    rosterCombo.SelectedIndex = i;
-                }
-            }
-            rosterCombo.SelectionChanged += (_, _) =>
-            {
-                if (rosterCombo.SelectedItem is ComboBoxItem { Tag: string rid } && rid != _selectedRosterId)
-                {
-                    _selectedRosterId = rid;
-                    _selectedGroup = "全部";
-                    _selectedGender = "全部";
-                    RenderActivePage();
-                }
-            };
-
-            var groups = new List<string> { "全部" };
-            groups.AddRange(roster.Students.Select(s => s.Group).Where(g => !string.IsNullOrWhiteSpace(g)).Distinct(StringComparer.OrdinalIgnoreCase));
-            var groupCombo = CreateSimpleStringCombo(groups, _selectedGroup, val =>
-            {
-                _selectedGroup = val;
-                RenderActivePage();
-            });
-            groupCombo.Margin = new Thickness(0, 0, 8, 4);
-
-            var genders = new List<string> { "全部", "男", "女" };
-            var genderCombo = CreateSimpleStringCombo(genders, _selectedGender, val =>
-            {
-                _selectedGender = val;
-                RenderActivePage();
-            });
-            genderCombo.Margin = new Thickness(0, 0, 8, 4);
-
-            filterRow.Children.Add(rosterCombo);
-            filterRow.Children.Add(groupCombo);
-            filterRow.Children.Add(genderCombo);
-            topGrid.Children.Add(filterRow);
-
-            var progressBadge = new Border
-            {
-                CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(10, 4),
-                Background = new SolidColorBrush(Color.Parse("#1A2563EB")),
-                VerticalAlignment = VerticalAlignment.Center,
-                Child = new TextBlock
-                {
-                    Text = activeStudents.Count > 0 ? $"本轮进度 {drawnCount} / {activeStudents.Count}" : "暂无在册学生",
-                    FontSize = 12,
-                    FontWeight = FontWeight.Medium,
-                    Foreground = new SolidColorBrush(Color.Parse("#FF2563EB"))
-                }
-            };
-            topGrid.Children.Add(SetCol(progressBadge, 1));
-            stageStack.Children.Add(topGrid);
-        }
-
-        // 本轮覆盖细进度条
-        stageStack.Children.Add(new ProgressBar
-        {
-            Height = 4,
-            Minimum = 0,
-            Maximum = Math.Max(1, activeStudents.Count),
-            Value = drawnCount,
-            CornerRadius = new CornerRadius(2)
-        });
-
-        // 中央揭晓展示区
-        var resultStage = new Border
-        {
-            MinHeight = 124,
-            CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(20, 18),
-            Background = new SolidColorBrush(Color.Parse("#0E888888")),
-            BorderBrush = new SolidColorBrush(Color.Parse("#1F888888")),
-            BorderThickness = new Thickness(1)
-        };
-
-        if (_lastRollCallItems.Count == 0)
-        {
-            resultStage.Child = new StackPanel
-            {
-                Spacing = 6,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-                Children =
-                {
-                    CreateIconText(FluentIcons.PeopleRegular, 28, opacity: 0.45),
-                    new TextBlock
-                    {
-                        Text = activeStudents.Count > 0 ? "准备就绪 · 点击下方按钮开始点名" : "请先在下方展开「名册导入与管理」添加班级名单",
-                        FontSize = 14,
-                        Opacity = 0.68,
-                        HorizontalAlignment = HorizontalAlignment.Center
-                    }
-                }
-            };
+            scaledControlHost.Margin = new Thickness(26, 0, 12, 24);
+            scaledControlHost.HorizontalAlignment = HorizontalAlignment.Left;
+            scaledControlHost.VerticalAlignment = VerticalAlignment.Bottom;
+            root.Children.Add(SetCol(scaledControlHost, 0));
+            root.Children.Add(SetCol(stage, 1));
         }
         else
         {
-            var pills = new WrapPanel
-            {
-                Orientation = Orientation.Horizontal,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            foreach (var item in _lastRollCallItems)
-            {
-                pills.Children.Add(CreateHighlightResultPill(item.DisplayName, item.Group));
-            }
-            resultStage.Child = pills;
-        }
-        stageStack.Children.Add(resultStage);
-
-        // 底部人数步进器 + 主抽取按钮 + 重置本轮
-        var maxPick = Math.Max(1, activeStudents.Count);
-        _rollCallCount = Math.Clamp(_rollCallCount, 1, maxPick);
-
-        var minusBtn = CreateStepperButton(FluentIcons.SubtractRegular, () =>
-        {
-            if (_rollCallCount > 1) { _rollCallCount--; RenderActivePage(); }
-        });
-        var countLabel = new TextBlock
-        {
-            Text = $"{_rollCallCount} 人",
-            FontSize = 14,
-            FontWeight = FontWeight.SemiBold,
-            MinWidth = 48,
-            TextAlignment = TextAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        var plusBtn = CreateStepperButton(FluentIcons.AddRegular, () =>
-        {
-            if (_rollCallCount < maxPick) { _rollCallCount++; RenderActivePage(); }
-        });
-
-        var stepperBorder = new Border
-        {
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(4, 2),
-            BorderThickness = new Thickness(1),
-            BorderBrush = new SolidColorBrush(Color.Parse("#2A888888")),
-            Child = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 2,
-                Children = { minusBtn, countLabel, plusBtn }
-            }
-        };
-
-        var quickCountsPanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-        foreach (var q in new[] { 1, 2, 3, 5 })
-        {
-            if (q > maxPick) continue;
-            var capturedQ = q;
-            var qBtn = new Button
-            {
-                Content = $"{capturedQ}人",
-                Padding = new Thickness(10, 5),
-                CornerRadius = new CornerRadius(6),
-                FontSize = 12
-            };
-            if (_rollCallCount == capturedQ) qBtn.Classes.Add("accent");
-            qBtn.Click += (_, _) => { _rollCallCount = capturedQ; RenderActivePage(); };
-            quickCountsPanel.Children.Add(qBtn);
+            scaledControlHost.Margin = new Thickness(12, 0, 26, 24);
+            scaledControlHost.HorizontalAlignment = HorizontalAlignment.Right;
+            scaledControlHost.VerticalAlignment = VerticalAlignment.Bottom;
+            root.Children.Add(SetCol(stage, 1));
+            root.Children.Add(SetCol(scaledControlHost, 2));
         }
 
-        var drawBtn = new Button
+        return root;
+    }
+
+    private Control BuildRollCallControlColumn(
+        bool isNumberMode,
+        ClassRoster roster,
+        List<StudentRecord> filteredStudents,
+        List<StudentRecord> remainingStudents,
+        int maxCount)
+    {
+        var s = CurrentSettings;
+        var panel = new StackPanel { Width = 204, Spacing = 8 };
+
+        if (s.FRandomShowResetButton)
         {
+            var resetBtn = new Button
+            {
+                Content = "重置",
+                Height = 36,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Center
+            };
+            resetBtn.Click += async (_, _) =>
+            {
+                CancelRollingIfActive();
+                _lastRollCallItems = [];
+                if (!isNumberMode)
+                {
+                    roster.DrawnStudentKeys.Clear();
+                    await Store.SaveRostersAsync(syncDefaultPlainText: false);
+                }
+                RenderActivePage();
+            };
+            panel.Children.Add(resetBtn);
+        }
+
+        // 人数步进器：−  N  +
+        panel.Children.Add(BuildCountStepper(
+            current: _rollCallCount,
+            min: 1,
+            max: maxCount,
+            onDelta: delta =>
+            {
+                _rollCallCount = Math.Clamp(_rollCallCount + delta, 1, maxCount);
+                RenderActivePage();
+            }));
+
+        // 主强调开始按钮
+        var startBtn = new Button
+        {
+            Content = _isRolling && _rollingTargetPage == "rollcall"
+                ? (_isManualStopRoll ? "停止" : "抽取中…")
+                : "开始",
             Classes = { "accent" },
-            Padding = new Thickness(24, 11),
-            CornerRadius = new CornerRadius(9),
-            Content = CreateIconLabelRow(FluentIcons.PlayFilled, "开始随机点名", 15, FontWeight.SemiBold)
+            Height = 38,
+            FontSize = 14.5,
+            FontWeight = FontWeight.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            IsEnabled = (_isRolling && _isManualStopRoll) || (!_isRolling && (isNumberMode || filteredStudents.Count > 0))
         };
-        drawBtn.Click += async (_, _) =>
+        _activeStartButton = startBtn;
+        startBtn.Click += async (_, _) =>
         {
-            var outcome = await Coordinator.ExecuteStudentDrawAsync(
+            if (_isRolling && _rollingTargetPage == "rollcall")
+            {
+                RequestStopManualRoll();
+                return;
+            }
+
+            if (isNumberMode)
+            {
+                var lo = Math.Min(_numberMin, _numberMax);
+                var hi = Math.Max(_numberMin, _numberMax);
+                var outcome = await Coordinator.ExecuteRandomNumberDrawAsync(lo, hi, 1, _rollCallCount, allowRepeat: false);
+                if (!outcome.Succeeded)
+                {
+                    ShowTransientNotice(outcome.StatusMessage, FAInfoBarSeverity.Warning);
+                    return;
+                }
+
+                var totalNums = Math.Max(1, hi - lo + 1);
+                var previewNums = Enumerable.Range(lo, Math.Min(96, totalNums)).Select(n => n.ToString()).ToArray();
+                BeginStageRoll("rollcall", previewNums, _rollCallCount, outcome, previewNums, Math.Max(0, totalNums - _rollCallCount), totalNums);
+                return;
+            }
+
+            var drawOutcome = await Coordinator.ExecuteStudentDrawAsync(
                 FRandomDrawMode.RollCall,
                 _rollCallCount,
                 roster.RosterId,
                 _selectedGroup,
                 _selectedGender);
-            StatusFooterText.Text = outcome.StatusMessage;
-            if (outcome.Succeeded && outcome.Entry is not null)
+
+            if (!drawOutcome.Succeeded)
             {
-                _lastRollCallItems = outcome.Entry.Items;
-                App.CurrentApp.PresentFRandomResult(
-                    outcome.Entry,
-                    outcome.AnnouncementText ?? string.Empty,
-                    activeStudents.Select(s => s.Name).ToArray());
-                RenderActivePage();
-            }
-        };
-
-        var resetRoundBtn = new Button
-        {
-            Padding = new Thickness(12, 10),
-            CornerRadius = new CornerRadius(9),
-            Content = CreateIconLabelRow(FluentIcons.ArrowResetRegular, "重置本轮", 13.5)
-        };
-        resetRoundBtn.Click += async (_, _) =>
-        {
-            roster.DrawnStudentKeys.Clear();
-            _lastRollCallItems = [];
-            await Store.SaveRostersAsync(syncDefaultPlainText: false);
-            StatusFooterText.Text = $"已重置「{roster.Name}」本轮抽选进度。";
-            RenderActivePage();
-        };
-
-        var dockGrid = new Grid { ColumnDefinitions = ColumnDefinitions.Parse("*,Auto") };
-        var leftControls = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 10,
-            VerticalAlignment = VerticalAlignment.Center,
-            Children = { stepperBorder, quickCountsPanel }
-        };
-        var rightControls = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            VerticalAlignment = VerticalAlignment.Center,
-            Children = { resetRoundBtn, drawBtn }
-        };
-        dockGrid.Children.Add(leftControls);
-        dockGrid.Children.Add(SetCol(rightControls, 1));
-        stageStack.Children.Add(dockGrid);
-
-        host.Children.Add(WrapCard(stageStack, padding: new Thickness(20, 18)));
-
-        if (isSimple)
-        {
-            return;
-        }
-
-        // 折叠区 1：名册导入、批量头像与学科联动
-        var importBox = new TextBox
-        {
-            AcceptsReturn = true,
-            Height = 96,
-            PlaceholderText = "粘贴学生名单（每行「姓名」或「学号,姓名,性别,小组」），支持一键导入"
-        };
-        var importPasteBtn = new Button { Content = "从上方文本框覆盖导入", Classes = { "accent" }, Padding = new Thickness(12, 6), CornerRadius = new CornerRadius(6) };
-        importPasteBtn.Click += async (_, _) =>
-        {
-            var parsed = FRandomStoreService.ParseTabularOrPlainTextStudents(importBox.Text ?? string.Empty);
-            if (parsed.Count == 0)
-            {
-                StatusFooterText.Text = "未解析出有效姓名，请检查每行格式。";
+                ShowTransientNotice(drawOutcome.StatusMessage, FAInfoBarSeverity.Warning);
                 return;
             }
 
-            roster.Students = parsed;
-            roster.DrawnStudentKeys.Clear();
-            await Store.SaveRostersAsync(syncDefaultPlainText: roster.RosterId == "default");
-            StatusFooterText.Text = $"已导入 {parsed.Count} 位同学至「{roster.Name}」。";
-            RenderActivePage();
+            var showId = CurrentSettings.FRandomShowIdInStage;
+            var poolLabels = filteredStudents
+                .Select(st => showId && !string.IsNullOrWhiteSpace(st.Id) ? $"{st.Id}  {st.Name}" : st.Name)
+                .ToArray();
+            var poolNames = filteredStudents.Select(st => st.Name).ToArray();
+            var updatedDrawn = roster.DrawnStudentKeys.ToHashSet(StringComparer.Ordinal);
+            var remainNow = filteredStudents.Count(st => !updatedDrawn.Contains(ClassRoster.GetStudentKey(st)));
+            BeginStageRoll("rollcall", poolLabels, _rollCallCount, drawOutcome, poolNames, remainNow, filteredStudents.Count);
         };
+        panel.Children.Add(startBtn);
 
-        var importFileBtn = new Button { Content = "导入 CSV / TXT 文件", Padding = new Thickness(12, 6), CornerRadius = new CornerRadius(6) };
-        importFileBtn.Click += async (_, _) =>
+        // 名单选择下拉（末尾附带「抽取数字」）
+        var rosterCombo = CreateCenteredComboBox();
+        var selectedIdx = 0;
+        for (var i = 0; i < Store.Rosters.Count; i++)
         {
-            var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            rosterCombo.Items.Add(new ComboBoxItem
             {
-                Title = "选择班级名册文件（CSV / TXT）",
-                AllowMultiple = false
+                Content = Store.Rosters[i].Name,
+                Tag = Store.Rosters[i].RosterId,
+                HorizontalContentAlignment = HorizontalAlignment.Center
             });
-            if (files.Count == 0) return;
-            var path = files[0].TryGetLocalPath();
-            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
-
-            var text = await File.ReadAllTextAsync(path);
-            var parsed = FRandomStoreService.ParseTabularOrPlainTextStudents(text);
-            if (parsed.Count > 0)
+            if (!isNumberMode && string.Equals(Store.Rosters[i].RosterId, roster.RosterId, StringComparison.OrdinalIgnoreCase))
             {
-                roster.Students = parsed;
-                roster.DrawnStudentKeys.Clear();
-                await Store.SaveRostersAsync(syncDefaultPlainText: roster.RosterId == "default");
-                StatusFooterText.Text = $"已从文件导入 {parsed.Count} 位同学。";
+                selectedIdx = i;
+            }
+        }
+        rosterCombo.Items.Add(new ComboBoxItem
+        {
+            Content = "抽取数字",
+            Tag = NumberModeRosterTag,
+            HorizontalContentAlignment = HorizontalAlignment.Center
+        });
+        if (isNumberMode)
+        {
+            selectedIdx = Store.Rosters.Count;
+        }
+        rosterCombo.SelectedIndex = selectedIdx;
+        rosterCombo.SelectionChanged += (_, _) =>
+        {
+            if (rosterCombo.SelectedItem is ComboBoxItem { Tag: string tag } && tag != _selectedRosterId)
+            {
+                _selectedRosterId = tag;
+                _selectedGroup = "全部";
+                _selectedGender = "全部";
+                _lastRollCallItems = [];
                 RenderActivePage();
             }
         };
+        panel.Children.Add(rosterCombo);
 
-        var batchAvatarBtn = new Button { Content = "批量匹配学生头像文件夹", Padding = new Thickness(12, 6), CornerRadius = new CornerRadius(6) };
-        batchAvatarBtn.Click += async (_, _) =>
+        if (isNumberMode)
         {
-            var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+            panel.Children.Add(BuildRangeRow("起", _numberMin, v =>
             {
-                Title = "选择学生头像文件夹（按学号或姓名自动匹配）",
-                AllowMultiple = false
-            });
-            if (folders.Count == 0) return;
-            var folderPath = folders[0].TryGetLocalPath();
-            if (string.IsNullOrWhiteSpace(folderPath)) return;
-
-            var matched = await Store.ImportBatchAvatarsAsync(roster, folderPath);
-            StatusFooterText.Text = $"头像匹配完成：共成功匹配 {matched} 位同学。";
-        };
-
-        var legacyMigrateBtn = new Button { Content = "扫描迁入本机旧名册", Padding = new Thickness(12, 6), CornerRadius = new CornerRadius(6) };
-        legacyMigrateBtn.Click += async (_, _) =>
-        {
-            var found = LegacyRosterMigrationScanner.ScanLocalSources();
-            if (found.Count == 0)
+                _numberMin = v;
+                if (_numberMax < _numberMin) _numberMax = _numberMin;
+                RenderActivePage();
+            }));
+            panel.Children.Add(BuildRangeRow("止", _numberMax, v =>
             {
-                StatusFooterText.Text = "未在本机默认目录检测到可迁入的旧版班级名单。";
-                return;
-            }
-
-            var names = LegacyRosterMigrationScanner.ReadAllNamesReadOnly(found[0]);
-            var parsed = FRandomStoreService.ParseTabularOrPlainTextStudents(string.Join(Environment.NewLine, names));
-            roster.Students = parsed;
-            roster.DrawnStudentKeys.Clear();
-            await Store.SaveRostersAsync(syncDefaultPlainText: roster.RosterId == "default");
-            StatusFooterText.Text = $"已从 {found[0].SourceAppName} 迁入 {parsed.Count} 位同学（原文件保持只读未改动）。";
-            RenderActivePage();
-        };
-
-        var exportCsvBtn = new Button { Content = "导出 CSV", Padding = new Thickness(12, 6), CornerRadius = new CornerRadius(6) };
-        exportCsvBtn.Click += async (_, _) =>
-        {
-            var saveFile = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
-            {
-                Title = "导出班级名册",
-                SuggestedFileName = $"{roster.Name}.csv",
-                DefaultExtension = "csv"
-            });
-            var dest = saveFile?.TryGetLocalPath();
-            if (!string.IsNullOrWhiteSpace(dest))
-            {
-                await Store.ExportRosterCsvAsync(roster, dest);
-                StatusFooterText.Text = $"已导出名册至 {dest}";
-            }
-        };
-
-        var subjectBindBox = new TextBox
-        {
-            Width = 230,
-            Text = string.Join(", ", roster.BoundSubjects),
-            PlaceholderText = "绑定自动切换的学科（如 语文, 英语）"
-        };
-        var saveBindBtn = new Button { Content = "保存学科绑定", Padding = new Thickness(12, 6), CornerRadius = new CornerRadius(6) };
-        saveBindBtn.Click += async (_, _) =>
-        {
-            roster.BoundSubjects = (subjectBindBox.Text ?? string.Empty)
-                .Split([',', '，', ';', '；'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList();
-            await Store.SaveRostersAsync(syncDefaultPlainText: false);
-            StatusFooterText.Text = $"已更新「{roster.Name}」的学科联动绑定。";
-        };
-
-        var toolsWrap = new WrapPanel { Orientation = Orientation.Horizontal };
-        foreach (var b in new Control[] { importPasteBtn, importFileBtn, batchAvatarBtn, legacyMigrateBtn, exportCsvBtn })
-        {
-            b.Margin = new Thickness(0, 0, 8, 6);
-            toolsWrap.Children.Add(b);
-        }
-
-        host.Children.Add(new Expander
-        {
-            Header = "名册导入、批量头像与学科联动",
-            IsExpanded = activeStudents.Count == 0,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            CornerRadius = new CornerRadius(10),
-            Content = new StackPanel
-            {
-                Spacing = 10,
-                Children =
-                {
-                    new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { subjectBindBox, saveBindBtn } },
-                    importBox,
-                    toolsWrap
-                }
-            }
-        });
-
-        // 折叠区 2：本班成员与请假跳过
-        var studentWrap = new WrapPanel { Orientation = Orientation.Horizontal };
-        foreach (var student in roster.Students.Take(120))
-        {
-            var captured = student;
-            var drawn = drawnSet.Contains(ClassRoster.GetStudentKey(student));
-            var chip = new CheckBox
-            {
-                Content = drawn ? $"{student.Name}（已抽）" : student.Name,
-                IsChecked = student.IsActive,
-                Opacity = drawn ? 0.55 : 1.0,
-                Margin = new Thickness(0, 0, 14, 6)
-            };
-            chip.IsCheckedChanged += async (_, _) =>
-            {
-                captured.IsActive = chip.IsChecked == true;
-                await Store.SaveRostersAsync(syncDefaultPlainText: false);
-            };
-            studentWrap.Children.Add(chip);
-        }
-
-        host.Children.Add(new Expander
-        {
-            Header = $"本班学生名单（共 {roster.Students.Count} 人 · 取消勾选即可临时请假跳过）",
-            IsExpanded = false,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            CornerRadius = new CornerRadius(10),
-            Content = studentWrap
-        });
-    }
-
-    // 极速闪抽
-
-    private void BuildQuickDrawTab(StackPanel host)
-    {
-        host.Children.Add(CreatePageHeader("极速闪抽", "点击下方人数卡片即可直接抽取；在桌面批注栏长按「点名」按钮也能直接滑选 1–6 人。"));
-
-        if (_lastQuickDrawItems.Count > 0)
-        {
-            var latestWrap = new WrapPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
-            foreach (var item in _lastQuickDrawItems)
-            {
-                latestWrap.Children.Add(CreateHighlightResultPill(item.DisplayName, item.Group));
-            }
-            host.Children.Add(WrapCard(new StackPanel
-            {
-                Spacing = 8,
-                Children =
-                {
-                    new TextBlock { Text = "刚刚闪抽结果", FontSize = 12, Opacity = 0.68, HorizontalAlignment = HorizontalAlignment.Center },
-                    latestWrap
-                }
+                _numberMax = Math.Max(_numberMin, v);
+                RenderActivePage();
             }));
         }
-
-        var presets = App.CurrentApp.SettingsService.Current.FRandomQuickPickCountPresets;
-        if (presets is null || presets.Count == 0) presets = [1, 2, 3, 4, 5, 6];
-
-        var grid = new UniformGrid { Columns = 3 };
-        foreach (var count in presets)
+        else
         {
-            var captured = count;
-            var isPrimary = captured == 1;
-            var btn = new Button
+            // 分组下拉
+            var groupOptions = new List<(string Key, string Label)> { ("全部", "抽取全部成员") };
+            foreach (var g in roster.Students
+                .Select(st => st.Group)
+                .Where(g => !string.IsNullOrWhiteSpace(g))
+                .Distinct(StringComparer.OrdinalIgnoreCase))
             {
-                Margin = new Thickness(6),
-                Height = 104,
-                CornerRadius = new CornerRadius(14),
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                Content = new StackPanel
-                {
-                    Spacing = 4,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Children =
-                    {
-                        new StackPanel
-                        {
-                            Orientation = Orientation.Horizontal,
-                            Spacing = 4,
-                            HorizontalAlignment = HorizontalAlignment.Center,
-                            Children =
-                            {
-                                new TextBlock { Text = captured.ToString(CultureInfo.InvariantCulture), FontSize = 30, FontWeight = FontWeight.Bold },
-                                new TextBlock { Text = "人", FontSize = 15, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 5) }
-                            }
-                        },
-                        new TextBlock
-                        {
-                            Text = isPrimary ? "单人快速提问" : "点击立即揭晓",
-                            FontSize = 12,
-                            Opacity = 0.78,
-                            HorizontalAlignment = HorizontalAlignment.Center
-                        }
-                    }
-                }
-            };
-            if (isPrimary) btn.Classes.Add("accent");
-            btn.Click += async (_, _) =>
+                groupOptions.Add((g, g));
+            }
+            panel.Children.Add(CreateKeyedCenteredComboBox(groupOptions, _selectedGroup, key =>
             {
-                var outcome = await Coordinator.ExecuteStudentDrawAsync(FRandomDrawMode.QuickDraw, captured);
-                StatusFooterText.Text = outcome.StatusMessage;
-                if (outcome.Succeeded && outcome.Entry is not null)
+                _selectedGroup = key;
+                RenderActivePage();
+            }));
+
+            // 性别下拉
+            panel.Children.Add(CreateKeyedCenteredComboBox(
+            [
+                ("全部", "抽取全部性别"),
+                ("男", "仅抽男生"),
+                ("女", "仅抽女生")
+            ],
+            _selectedGender,
+            key =>
+            {
+                _selectedGender = key;
+                RenderActivePage();
+            }));
+
+            if (s.FRandomShowRemainingButton)
+            {
+                var remainBtn = new Button
                 {
-                    _lastQuickDrawItems = outcome.Entry.Items;
-                    App.CurrentApp.PresentFRandomResult(outcome.Entry, outcome.AnnouncementText ?? string.Empty);
-                    RenderActivePage();
-                }
-            };
-            grid.Children.Add(btn);
+                    Content = "查看剩余名单",
+                    Height = 36,
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Center
+                };
+                remainBtn.Click += (_, _) =>
+                {
+                    var cards = remainingStudents.Select(BuildRemainingStudentCard).ToList();
+                    OpenRemainingDrawer(
+                        $"剩余名单 · {roster.Name}",
+                        $"本轮尚未抽到 {remainingStudents.Count} 人（筛选池共 {filteredStudents.Count} 人）",
+                        cards);
+                };
+                panel.Children.Add(remainBtn);
+            }
         }
 
-        host.Children.Add(WrapCard(grid, padding: new Thickness(12, 12)));
+        if (s.FRandomShowCountSummary)
+        {
+            var summaryText = isNumberMode
+                ? $"数字范围: {_numberMin} – {_numberMax} | 共 {Math.Max(0, _numberMax - _numberMin + 1)} 个"
+                : $"成员数量: {filteredStudents.Count} | 剩余数量: {remainingStudents.Count}";
+            var summaryBlock = new TextBlock
+            {
+                Text = summaryText,
+                FontSize = 13,
+                Foreground = ResolveBrush("TextFillColorSecondaryBrush", "#FF5C5C5C"),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                TextAlignment = TextAlignment.Center,
+                Margin = new Thickness(0, 2, 0, 0)
+            };
+            _activeCountSummaryText = summaryBlock;
+            panel.Children.Add(summaryBlock);
+        }
+
+        return panel;
     }
 
-    // 课堂抽奖
+    // 抽奖页
 
-    private void BuildLotteryTab(StackPanel host)
+    private Control BuildLotteryPage()
     {
         var pool = Store.GetActivePool(_selectedPoolId);
         _selectedPoolId = pool.PoolId;
-        var totalRemaining = pool.Prizes.Sum(p => p.RemainingStock);
 
-        host.Children.Add(CreatePageHeader("课堂抽奖", $"当前奖池：{pool.Name} · 剩余总库存 {totalRemaining} 件（抽中后自动扣减库存）"));
+        var totalStock = pool.Prizes.Sum(p => Math.Max(0, p.TotalStock));
+        var remainingStock = pool.Prizes.Sum(p => Math.Max(0, p.RemainingStock));
+        var availablePrizes = pool.Prizes.Where(p => p.RemainingStock > 0).ToList();
+        var maxCount = Math.Max(1, Math.Min(20, remainingStock));
+        _lotteryCount = Math.Clamp(_lotteryCount, 1, maxCount);
 
-        var stageStack = new StackPanel { Spacing = 14 };
-        if (_lastLotteryItems.Count > 0)
+        var stageContent = BuildResultStage(
+            items: _lastLotteryItems,
+            emptyHint: remainingStock > 0 ? $"奖池「{pool.Name}」准备就绪" : "当前奖池库存已空，请点击重置补货");
+        _stageHostContainer = new Border
         {
-            var pills = new WrapPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
-            foreach (var item in _lastLotteryItems)
+            Background = Brushes.Transparent,
+            Child = stageContent
+        };
+        var stage = _stageHostContainer;
+
+        var s = CurrentSettings;
+        var panel = new StackPanel { Width = 204, Spacing = 8 };
+
+        if (s.FRandomShowResetButton)
+        {
+            var resetBtn = new Button
             {
-                pills.Children.Add(CreateHighlightResultPill(item.DisplayName, item.Subtitle));
-            }
-            stageStack.Children.Add(new Border
+                Content = "补货重置",
+                Height = 36,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Center
+            };
+            resetBtn.Click += async (_, _) =>
             {
-                CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(16, 14),
-                Background = new SolidColorBrush(Color.Parse("#0E888888")),
-                Child = pills
-            });
-        }
-
-        var minusBtn = CreateStepperButton(FluentIcons.SubtractRegular, () =>
-        {
-            if (_lotteryCount > 1) { _lotteryCount--; RenderActivePage(); }
-        });
-        var countLabel = new TextBlock
-        {
-            Text = $"{_lotteryCount} 份",
-            FontSize = 14,
-            FontWeight = FontWeight.SemiBold,
-            MinWidth = 48,
-            TextAlignment = TextAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        var plusBtn = CreateStepperButton(FluentIcons.AddRegular, () =>
-        {
-            if (_lotteryCount < 10) { _lotteryCount++; RenderActivePage(); }
-        });
-        var stepper = new Border
-        {
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(4, 2),
-            BorderThickness = new Thickness(1),
-            BorderBrush = new SolidColorBrush(Color.Parse("#2A888888")),
-            Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, Children = { minusBtn, countLabel, plusBtn } }
-        };
-
-        var drawBtn = new Button
-        {
-            Classes = { "accent" },
-            Padding = new Thickness(24, 10),
-            CornerRadius = new CornerRadius(9),
-            Content = CreateIconLabelRow(FluentIcons.GiftFilled, "立即抽奖", 15, FontWeight.SemiBold)
-        };
-        drawBtn.Click += async (_, _) =>
-        {
-            var outcome = await Coordinator.ExecuteLotteryDrawAsync(_lotteryCount, pool.PoolId);
-            StatusFooterText.Text = outcome.StatusMessage;
-            if (outcome.Succeeded && outcome.Entry is not null)
-            {
-                _lastLotteryItems = outcome.Entry.Items;
-                App.CurrentApp.PresentFRandomResult(outcome.Entry, outcome.AnnouncementText ?? string.Empty);
-                RenderActivePage();
-            }
-        };
-
-        var restockBtn = new Button
-        {
-            Padding = new Thickness(12, 10),
-            CornerRadius = new CornerRadius(9),
-            Content = CreateIconLabelRow(FluentIcons.ArrowResetRegular, "补货重置", 13)
-        };
-        restockBtn.Click += async (_, _) =>
-        {
-            foreach (var p in pool.Prizes) p.RemainingStock = p.TotalStock;
-            await Store.SavePoolsAsync();
-            StatusFooterText.Text = $"已恢复「{pool.Name}」全部奖品库存。";
-            RenderActivePage();
-        };
-
-        var actionGrid = new Grid { ColumnDefinitions = ColumnDefinitions.Parse("*,Auto") };
-        actionGrid.Children.Add(stepper);
-        actionGrid.Children.Add(SetCol(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { restockBtn, drawBtn } }, 1));
-        stageStack.Children.Add(actionGrid);
-        host.Children.Add(WrapCard(stageStack, padding: new Thickness(20, 16)));
-
-        // 奖品库存清单
-        var prizeListStack = new StackPanel { Spacing = 10 };
-        prizeListStack.Children.Add(new TextBlock { Text = "奖品清单与库存", FontSize = 14, FontWeight = FontWeight.SemiBold });
-
-        foreach (var prize in pool.Prizes)
-        {
-            var captured = prize;
-            var removeBtn = new Button { Content = "移除", Padding = new Thickness(10, 4), CornerRadius = new CornerRadius(6) };
-            removeBtn.Click += async (_, _) =>
-            {
-                pool.Prizes.Remove(captured);
+                CancelRollingIfActive();
+                _lastLotteryItems = [];
+                foreach (var p in pool.Prizes)
+                {
+                    p.RemainingStock = p.TotalStock;
+                }
                 await Store.SavePoolsAsync();
                 RenderActivePage();
             };
-
-            var rowCard = new Border
-            {
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(12, 10),
-                Background = new SolidColorBrush(Color.Parse("#0E888888")),
-                Child = new Grid
-                {
-                    ColumnDefinitions = ColumnDefinitions.Parse("*,Auto"),
-                    Children =
-                    {
-                        new StackPanel
-                        {
-                            Spacing = 4,
-                            Margin = new Thickness(0, 0, 12, 0),
-                            Children =
-                            {
-                                new StackPanel
-                                {
-                                    Orientation = Orientation.Horizontal,
-                                    Spacing = 8,
-                                    Children =
-                                    {
-                                        new Border
-                                        {
-                                            CornerRadius = new CornerRadius(5),
-                                            Padding = new Thickness(7, 1),
-                                            Background = new SolidColorBrush(Color.Parse("#222563EB")),
-                                            Child = new TextBlock { Text = prize.TierLabel, FontSize = 11, FontWeight = FontWeight.SemiBold, Foreground = new SolidColorBrush(Color.Parse("#FF2563EB")) }
-                                        },
-                                        new TextBlock { Text = prize.Name, FontSize = 13.5, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center }
-                                    }
-                                },
-                                new TextBlock { Text = $"权重 {prize.Weight:0.##} · 剩余 {prize.RemainingStock} / {prize.TotalStock}", FontSize = 11.5, Opacity = 0.72 },
-                                new ProgressBar { Height = 4, Minimum = 0, Maximum = Math.Max(1, prize.TotalStock), Value = prize.RemainingStock, CornerRadius = new CornerRadius(2) }
-                            }
-                        },
-                        SetCol(removeBtn, 1)
-                    }
-                }
-            };
-            prizeListStack.Children.Add(rowCard);
+            panel.Children.Add(resetBtn);
         }
 
-        var newNameBox = new TextBox { Width = 190, PlaceholderText = "新奖品名称" };
-        var newTierBox = new TextBox { Width = 96, Text = "一等奖", PlaceholderText = "等级" };
-        var newStockBox = new NumericUpDown { Width = 104, Minimum = 1, Maximum = 999, Value = 3 };
-        var addPrizeBtn = new Button { Content = "添加奖品", Classes = { "accent" }, Padding = new Thickness(12, 6), CornerRadius = new CornerRadius(6) };
-        addPrizeBtn.Click += async (_, _) =>
-        {
-            if (string.IsNullOrWhiteSpace(newNameBox.Text)) return;
-            var stock = (int)(newStockBox.Value ?? 1);
-            pool.Prizes.Add(new LotteryPrize
+        panel.Children.Add(BuildCountStepper(
+            current: _lotteryCount,
+            min: 1,
+            max: maxCount,
+            onDelta: delta =>
             {
-                Name = newNameBox.Text.Trim(),
-                TierLabel = string.IsNullOrWhiteSpace(newTierBox.Text) ? "奖品" : newTierBox.Text.Trim(),
-                TotalStock = stock,
-                RemainingStock = stock,
-                Weight = 2.0
-            });
-            await Store.SavePoolsAsync();
-            RenderActivePage();
-        };
-
-        var addRow = new WrapPanel { Orientation = Orientation.Horizontal };
-        foreach (var ctrl in new Control[] { newNameBox, newTierBox, newStockBox, addPrizeBtn })
-        {
-            ctrl.Margin = new Thickness(0, 0, 8, 6);
-            addRow.Children.Add(ctrl);
-        }
-
-        prizeListStack.Children.Add(new Separator { Margin = new Thickness(0, 4) });
-        prizeListStack.Children.Add(addRow);
-        host.Children.Add(WrapCard(prizeListStack));
-    }
-
-    // 随机数
-
-    private void BuildRandomNumberTab(StackPanel host)
-    {
-        host.Children.Add(CreatePageHeader("随机数字生成", "采用无偏真随机算法，支持步长、排除指定数字与本节分布统计。"));
-
-        // 顶部数字结果舞台
-        var numStage = new Border
-        {
-            MinHeight = 104,
-            CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(20, 16),
-            Background = new SolidColorBrush(Color.Parse("#0E888888")),
-            BorderBrush = new SolidColorBrush(Color.Parse("#1F888888")),
-            BorderThickness = new Thickness(1)
-        };
-
-        if (_lastRandomNumbers.Count == 0)
-        {
-            numStage.Child = new TextBlock
-            {
-                Text = "设定范围后点击「生成随机数」",
-                FontSize = 14,
-                Opacity = 0.66,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-        }
-        else
-        {
-            var pills = new WrapPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
-            foreach (var n in _lastRandomNumbers)
-            {
-                pills.Children.Add(CreateHighlightResultPill(n.ToString(CultureInfo.InvariantCulture), null, isMonospace: true));
-            }
-            numStage.Child = pills;
-        }
-
-        var minBox = new NumericUpDown { Width = 112, Minimum = -999999, Maximum = 999999, Value = _numMin };
-        minBox.ValueChanged += (_, _) => _numMin = (int)(minBox.Value ?? 1);
-        var maxBox = new NumericUpDown { Width = 112, Minimum = -999999, Maximum = 999999, Value = _numMax };
-        maxBox.ValueChanged += (_, _) => _numMax = (int)(maxBox.Value ?? 50);
-        var stepBox = new NumericUpDown { Width = 96, Minimum = 1, Maximum = 1000, Value = _numStep };
-        stepBox.ValueChanged += (_, _) => _numStep = (int)(stepBox.Value ?? 1);
-        var countBox = new NumericUpDown { Width = 96, Minimum = 1, Maximum = 100, Value = _numCount };
-        countBox.ValueChanged += (_, _) => _numCount = (int)(countBox.Value ?? 1);
-        var repeatCheck = new CheckBox { Content = "允许重复", IsChecked = _numAllowRepeat };
-        repeatCheck.IsCheckedChanged += (_, _) => _numAllowRepeat = repeatCheck.IsChecked == true;
-        var excludeBox = new TextBox { Width = 240, Text = _numExcludedText, PlaceholderText = "排除数字（逗号分隔，如 4, 13）" };
-        excludeBox.TextChanged += (_, _) => _numExcludedText = excludeBox.Text ?? string.Empty;
-
-        var genBtn = new Button
-        {
-            Classes = { "accent" },
-            Padding = new Thickness(22, 10),
-            CornerRadius = new CornerRadius(9),
-            Content = CreateIconLabelRow(FluentIcons.PlayFilled, "生成随机数", 14.5, FontWeight.SemiBold)
-        };
-        genBtn.Click += async (_, _) =>
-        {
-            var excluded = _numExcludedText
-                .Split([',', '，', ' '], StringSplitOptions.RemoveEmptyEntries)
-                .Select(s => int.TryParse(s, out var v) ? (int?)v : null)
-                .Where(v => v.HasValue)
-                .Select(v => v!.Value)
-                .ToHashSet();
-
-            var outcome = await Coordinator.ExecuteRandomNumberDrawAsync(_numMin, _numMax, _numStep, _numCount, _numAllowRepeat, excluded);
-            StatusFooterText.Text = outcome.StatusMessage;
-            if (outcome.Succeeded && outcome.Entry is not null)
-            {
-                _lastRandomNumbers = outcome.Entry.Items.Select(i => int.Parse(i.DisplayName, CultureInfo.InvariantCulture)).ToArray();
-                foreach (var n in _lastRandomNumbers)
-                {
-                    _randomNumberDistribution[n] = _randomNumberDistribution.GetValueOrDefault(n, 0) + 1;
-                }
-
-                App.CurrentApp.PresentFRandomResult(outcome.Entry, outcome.AnnouncementText ?? string.Empty);
+                _lotteryCount = Math.Clamp(_lotteryCount + delta, 1, maxCount);
                 RenderActivePage();
-            }
-        };
-
-        var paramRow = new WrapPanel { Orientation = Orientation.Horizontal };
-        void AddField(string lbl, Control ctrl)
-        {
-            paramRow.Children.Add(new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 6,
-                Margin = new Thickness(0, 0, 14, 8),
-                Children =
-                {
-                    new TextBlock { Text = lbl, FontSize = 12.5, Opacity = 0.78, VerticalAlignment = VerticalAlignment.Center },
-                    ctrl
-                }
-            });
-        }
-        AddField("最小值", minBox);
-        AddField("最大值", maxBox);
-        AddField("步长", stepBox);
-        AddField("数量", countBox);
-
-        host.Children.Add(WrapCard(new StackPanel
-        {
-            Spacing = 14,
-            Children =
-            {
-                numStage,
-                paramRow,
-                new Grid
-                {
-                    ColumnDefinitions = ColumnDefinitions.Parse("*,Auto"),
-                    Children =
-                    {
-                        new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14, VerticalAlignment = VerticalAlignment.Center, Children = { excludeBox, repeatCheck } },
-                        SetCol(genBtn, 1)
-                    }
-                }
-            }
-        }, padding: new Thickness(20, 18)));
-
-        if (_randomNumberDistribution.Count > 0)
-        {
-            var distWrap = new WrapPanel { Orientation = Orientation.Horizontal };
-            foreach (var kv in _randomNumberDistribution.OrderByDescending(x => x.Value).Take(12))
-            {
-                distWrap.Children.Add(new Border
-                {
-                    Margin = new Thickness(0, 0, 8, 6),
-                    Padding = new Thickness(10, 4),
-                    CornerRadius = new CornerRadius(12),
-                    Background = new SolidColorBrush(Color.Parse("#14888888")),
-                    Child = new TextBlock { Text = $"{kv.Key} · {kv.Value}次", FontSize = 12 }
-                });
-            }
-            host.Children.Add(WrapCard(new StackPanel
-            {
-                Spacing = 8,
-                Children =
-                {
-                    new TextBlock { Text = "本节出现频次（前 12 位）", FontSize = 13.5, FontWeight = FontWeight.SemiBold },
-                    distWrap
-                }
             }));
-        }
-    }
 
-    // 课堂计时器
-
-    private void BuildTimerTab(StackPanel host)
-    {
-        host.Children.Add(CreatePageHeader("课堂计时器", "集倒计时、分圈秒表与精准校时时钟于一体，可一键切为迷你悬浮窗或全屏限时测验。"));
-
-        var topBar = new Grid { ColumnDefinitions = ColumnDefinitions.Parse("*,Auto") };
-        var modeBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        (string Title, string Icon)[] modes =
-        [
-            ("倒计时", FluentIcons.TimerRegular),
-            ("秒表", FluentIcons.ClockRegular),
-            ("校时时钟", FluentIcons.ClockRegular)
-        ];
-        for (var i = 0; i < modes.Length; i++)
+        var startBtn = new Button
         {
-            var idx = i;
-            var tabBtn = new Button
-            {
-                Content = CreateIconLabelRow(modes[i].Icon, modes[i].Title, 13),
-                CornerRadius = new CornerRadius(18),
-                Padding = new Thickness(15, 7)
-            };
-            if (idx == _timerSubMode) tabBtn.Classes.Add("accent");
-            tabBtn.Click += (_, _) =>
-            {
-                _timerSubMode = idx;
-                RenderActivePage();
-            };
-            modeBar.Children.Add(tabBtn);
-        }
-
-        var miniBtn = new Button
-        {
-            Content = CreateIconLabelRow(FluentIcons.AppFolderRegular, "迷你悬浮窗", 12.5),
-            Padding = new Thickness(12, 7),
-            CornerRadius = new CornerRadius(8)
-        };
-        miniBtn.Click += (_, _) => OpenTimerMiniWindow();
-
-        var isFs = WindowState == WindowState.FullScreen;
-        var fullscreenBtn = new Button
-        {
-            Content = CreateIconLabelRow(FluentIcons.ArrowMaximizeRegular, isFs ? "退出全屏" : "全屏测验", 12.5),
-            Padding = new Thickness(12, 7),
-            CornerRadius = new CornerRadius(8)
-        };
-        fullscreenBtn.Click += (_, _) =>
-        {
-            var nextFs = WindowState != WindowState.FullScreen;
-            WindowState = nextFs ? WindowState.FullScreen : WindowState.Normal;
-            NavView.IsPaneOpen = !nextFs;
-            RenderActivePage();
-        };
-
-        topBar.Children.Add(modeBar);
-        topBar.Children.Add(SetCol(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { miniBtn, fullscreenBtn } }, 1));
-        host.Children.Add(topBar);
-
-        _timerBigReadout = new TextBlock
-        {
-            FontSize = isFs ? 96 : 68,
-            FontWeight = FontWeight.Bold,
-            FontFamily = new FontFamily("Consolas, Segoe UI"),
-            HorizontalAlignment = HorizontalAlignment.Center
-        };
-
-        var stageStack = new StackPanel { Spacing = 16, HorizontalAlignment = HorizontalAlignment.Stretch };
-        if (_timerSubMode == 0)
-        {
-            _timerBigReadout.Text = FormatTimeSpan(_countdownRemaining, false);
-            _timerProgressBar = new ProgressBar
-            {
-                Height = 10,
-                Minimum = 0,
-                Maximum = 100,
-                Value = _countdownTotal.TotalSeconds > 0 ? Math.Clamp(_countdownRemaining.TotalSeconds / _countdownTotal.TotalSeconds * 100.0, 0, 100) : 100,
-                CornerRadius = new CornerRadius(5)
-            };
-
-            var presetsWrap = new WrapPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
-            foreach (var sec in App.CurrentApp.SettingsService.Current.FRandomTimerQuickPresetsSec)
-            {
-                var capturedSec = sec;
-                var label = sec >= 60 ? $"{sec / 60} 分钟" : $"{sec} 秒";
-                var pBtn = new Button { Content = label, Margin = new Thickness(4), Padding = new Thickness(12, 6), CornerRadius = new CornerRadius(14) };
-                pBtn.Click += (_, _) =>
-                {
-                    _countdownRunning = false;
-                    _countdownTotal = TimeSpan.FromSeconds(capturedSec);
-                    _countdownRemaining = _countdownTotal;
-                    RenderActivePage();
-                };
-                presetsWrap.Children.Add(pBtn);
-            }
-
-            var subMinBtn = new Button { Content = "−1 分钟", Padding = new Thickness(10, 6), CornerRadius = new CornerRadius(14), Margin = new Thickness(4) };
-            subMinBtn.Click += (_, _) => AdjustCountdownSeconds(-60);
-            var addMinBtn = new Button { Content = "+1 分钟", Padding = new Thickness(10, 6), CornerRadius = new CornerRadius(14), Margin = new Thickness(4) };
-            addMinBtn.Click += (_, _) => AdjustCountdownSeconds(60);
-            presetsWrap.Children.Add(subMinBtn);
-            presetsWrap.Children.Add(addMinBtn);
-
-            var startBtn = new Button
-            {
-                Classes = { "accent" },
-                Padding = new Thickness(26, 11),
-                CornerRadius = new CornerRadius(10),
-                Content = CreateIconLabelRow(_countdownRunning ? FluentIcons.PauseFilled : FluentIcons.PlayFilled, _countdownRunning ? "暂停倒计时" : "开始倒计时", 15, FontWeight.SemiBold)
-            };
-            startBtn.Click += (_, _) => ToggleCurrentTimerRun();
-
-            var resetBtn = new Button
-            {
-                Padding = new Thickness(16, 11),
-                CornerRadius = new CornerRadius(10),
-                Content = CreateIconLabelRow(FluentIcons.ArrowResetRegular, "重置", 14)
-            };
-            resetBtn.Click += (_, _) => ResetCurrentTimer();
-
-            stageStack.Children.Add(_timerBigReadout);
-            stageStack.Children.Add(_timerProgressBar);
-            stageStack.Children.Add(presetsWrap);
-            stageStack.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, HorizontalAlignment = HorizontalAlignment.Center, Children = { startBtn, resetBtn } });
-        }
-        else if (_timerSubMode == 1)
-        {
-            _analogClockCanvas = CreateAnalogClockCanvas();
-            _timerBigReadout.Text = FormatTimeSpan(_stopwatchAccumulated, true);
-
-            var toggleBtn = new Button
-            {
-                Classes = { "accent" },
-                Padding = new Thickness(24, 11),
-                CornerRadius = new CornerRadius(10),
-                Content = CreateIconLabelRow(_stopwatchRunning ? FluentIcons.PauseFilled : FluentIcons.PlayFilled, _stopwatchRunning ? "暂停秒表" : "开始计时", 15, FontWeight.SemiBold)
-            };
-            toggleBtn.Click += (_, _) => ToggleCurrentTimerRun();
-
-            var lapBtn = new Button { Content = "计次分圈", Padding = new Thickness(16, 11), CornerRadius = new CornerRadius(10) };
-            lapBtn.Click += (_, _) =>
-            {
-                var cur = _stopwatchRunning ? _stopwatchAccumulated + (DateTimeOffset.UtcNow - _stopwatchStartUtc) : _stopwatchAccumulated;
-                _stopwatchLaps.Insert(0, $"第 {_stopwatchLaps.Count + 1} 圈 · {FormatTimeSpan(cur, true)}");
-                RenderActivePage();
-            };
-
-            var resetBtn = new Button
-            {
-                Padding = new Thickness(16, 11),
-                CornerRadius = new CornerRadius(10),
-                Content = CreateIconLabelRow(FluentIcons.ArrowResetRegular, "清零", 14)
-            };
-            resetBtn.Click += (_, _) => ResetCurrentTimer();
-
-            stageStack.Children.Add(_analogClockCanvas);
-            stageStack.Children.Add(_timerBigReadout);
-            stageStack.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, HorizontalAlignment = HorizontalAlignment.Center, Children = { toggleBtn, lapBtn, resetBtn } });
-
-            if (_stopwatchLaps.Count > 0)
-            {
-                var lapWrap = new WrapPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
-                foreach (var lap in _stopwatchLaps.Take(8))
-                {
-                    lapWrap.Children.Add(new Border
-                    {
-                        Margin = new Thickness(4),
-                        Padding = new Thickness(10, 4),
-                        CornerRadius = new CornerRadius(10),
-                        Background = new SolidColorBrush(Color.Parse("#14888888")),
-                        Child = new TextBlock { Text = lap, FontSize = 12 }
-                    });
-                }
-                stageStack.Children.Add(lapWrap);
-            }
-        }
-        else
-        {
-            _analogClockCanvas = CreateAnalogClockCanvas();
-            var now = Coordinator.GetSynchronizedLocalNow();
-            _timerBigReadout.Text = now.ToString("HH:mm:ss");
-            _timerDateSubtitle = new TextBlock
-            {
-                Text = $"{now:yyyy年MM月dd日 dddd} · {Coordinator.ClockSyncSummary}",
-                FontSize = 14,
-                Opacity = 0.78,
-                HorizontalAlignment = HorizontalAlignment.Center
-            };
-            var resyncBtn = new Button
-            {
-                Content = CreateIconLabelRow(FluentIcons.ArrowSyncRegular, "重新同步课表时间", 13),
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Padding = new Thickness(14, 7),
-                CornerRadius = new CornerRadius(8)
-            };
-            resyncBtn.Click += async (_, _) =>
-            {
-                await Coordinator.RefreshHostClockOffsetAsync();
-                StatusFooterText.Text = Coordinator.ClockSyncSummary;
-            };
-
-            stageStack.Children.Add(_analogClockCanvas);
-            stageStack.Children.Add(_timerBigReadout);
-            stageStack.Children.Add(_timerDateSubtitle);
-            stageStack.Children.Add(resyncBtn);
-        }
-
-        host.Children.Add(WrapCard(stageStack, padding: new Thickness(24, 24)));
-    }
-
-    private void AdjustCountdownSeconds(int deltaSeconds)
-    {
-        var baseSec = _countdownRunning
-            ? Math.Max(0, (_countdownEndUtc - DateTimeOffset.UtcNow).TotalSeconds)
-            : _countdownRemaining.TotalSeconds;
-        var nextSec = Math.Clamp(baseSec + deltaSeconds, 10, 36000);
-        _countdownRemaining = TimeSpan.FromSeconds(nextSec);
-        if (_countdownRemaining > _countdownTotal || !_countdownRunning)
-        {
-            _countdownTotal = _countdownRemaining;
-        }
-        if (_countdownRunning)
-        {
-            _countdownEndUtc = DateTimeOffset.UtcNow + _countdownRemaining;
-        }
-        RenderActivePage();
-    }
-
-    // 历史统计
-
-    private void BuildHistoryTab(StackPanel host)
-    {
-        host.Children.Add(CreatePageHeader("抽选历史与统计", $"已留存 {Store.History.Count} 条课堂抽选记录，可随时导出报表留档。"));
-
-        var exportBtn = new Button
-        {
+            Content = _isRolling && _rollingTargetPage == "lottery"
+                ? (_isManualStopRoll ? "停止" : "抽取中…")
+                : "开始",
             Classes = { "accent" },
-            Padding = new Thickness(14, 7),
-            CornerRadius = new CornerRadius(7),
-            Content = CreateIconLabelRow(FluentIcons.ArrowDownloadRegular, "导出历史报表 (.csv)", 13)
+            Height = 38,
+            FontSize = 14.5,
+            FontWeight = FontWeight.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            IsEnabled = (_isRolling && _isManualStopRoll) || (!_isRolling && remainingStock > 0)
         };
-        exportBtn.Click += async (_, _) =>
+        _activeStartButton = startBtn;
+        startBtn.Click += async (_, _) =>
         {
-            var save = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            if (_isRolling && _rollingTargetPage == "lottery")
             {
-                Title = "导出课堂抽选历史",
-                SuggestedFileName = $"InkGlide-RollCall-History-{DateTime.Now:yyyyMMdd}.csv",
-                DefaultExtension = "csv"
-            });
-            var dest = save?.TryGetLocalPath();
-            if (!string.IsNullOrWhiteSpace(dest))
-            {
-                await Store.ExportHistoryCsvAsync(dest);
-                StatusFooterText.Text = $"历史报表已导出至 {dest}";
-            }
-        };
-
-        var clearBtn = new Button { Content = "清空历史记录", Padding = new Thickness(14, 7), CornerRadius = new CornerRadius(7) };
-        clearBtn.Click += async (_, _) =>
-        {
-            var auth = await Security.TryAuthorizeViaHostAsync(SecurityProtectScope.ClearHistory);
-            if (!auth.Authorized)
-            {
-                StatusFooterText.Text = auth.Message;
+                RequestStopManualRoll();
                 return;
             }
 
-            await Store.ClearHistoryAsync();
-            StatusFooterText.Text = "已清空抽选历史记录。";
-            RenderActivePage();
-        };
-
-        host.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { exportBtn, clearBtn } });
-
-        var freq = Store.History
-            .Where(h => h.Mode is FRandomDrawMode.RollCall or FRandomDrawMode.QuickDraw)
-            .SelectMany(h => h.Items)
-            .GroupBy(i => i.DisplayName, StringComparer.OrdinalIgnoreCase)
-            .OrderByDescending(g => g.Count())
-            .Take(10)
-            .ToArray();
-
-        if (freq.Length > 0)
-        {
-            var freqWrap = new WrapPanel { Orientation = Orientation.Horizontal };
-            foreach (var g in freq)
+            var outcome = await Coordinator.ExecuteLotteryDrawAsync(_lotteryCount, pool.PoolId);
+            if (!outcome.Succeeded)
             {
-                freqWrap.Children.Add(new Border
-                {
-                    Margin = new Thickness(0, 0, 8, 6),
-                    Padding = new Thickness(10, 4),
-                    CornerRadius = new CornerRadius(12),
-                    Background = new SolidColorBrush(Color.Parse("#182563EB")),
-                    Child = new TextBlock { Text = $"{g.Key} · {g.Count()}次", FontSize = 12, FontWeight = FontWeight.Medium }
-                });
+                ShowTransientNotice(outcome.StatusMessage, FAInfoBarSeverity.Warning);
+                return;
             }
-            host.Children.Add(WrapCard(new StackPanel
+
+            var preview = availablePrizes.Select(p => p.Name).ToArray();
+            var remainNow = pool.Prizes.Sum(p => Math.Max(0, p.RemainingStock));
+            BeginStageRoll("lottery", preview, _lotteryCount, outcome, preview, remainNow, totalStock);
+        };
+        panel.Children.Add(startBtn);
+
+        var poolCombo = CreateCenteredComboBox();
+        var selIdx = 0;
+        for (var i = 0; i < Store.Pools.Count; i++)
+        {
+            poolCombo.Items.Add(new ComboBoxItem
             {
-                Spacing = 8,
-                Children =
-                {
-                    new TextBlock { Text = "点名频次排行（前 10 位）", FontSize = 13.5, FontWeight = FontWeight.SemiBold },
-                    freqWrap
-                }
-            }));
+                Content = Store.Pools[i].Name,
+                Tag = Store.Pools[i].PoolId,
+                HorizontalContentAlignment = HorizontalAlignment.Center
+            });
+            if (string.Equals(Store.Pools[i].PoolId, pool.PoolId, StringComparison.OrdinalIgnoreCase))
+            {
+                selIdx = i;
+            }
+        }
+        poolCombo.SelectedIndex = selIdx;
+        poolCombo.SelectionChanged += (_, _) =>
+        {
+            if (poolCombo.SelectedItem is ComboBoxItem { Tag: string pid } && pid != _selectedPoolId)
+            {
+                _selectedPoolId = pid;
+                _lastLotteryItems = [];
+                RenderActivePage();
+            }
+        };
+        panel.Children.Add(poolCombo);
+
+        if (s.FRandomShowRemainingButton)
+        {
+            var remainBtn = new Button
+            {
+                Content = "查看剩余奖品",
+                Height = 36,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Center
+            };
+            remainBtn.Click += (_, _) =>
+            {
+                var cards = availablePrizes.Select(BuildRemainingPrizeCard).ToList();
+                OpenRemainingDrawer(
+                    $"剩余奖品 · {pool.Name}",
+                    $"剩余 {availablePrizes.Count} 种奖品 · 共 {remainingStock} / {totalStock} 份",
+                    cards);
+            };
+            panel.Children.Add(remainBtn);
         }
 
-        var listStack = new StackPanel { Spacing = 8 };
-        if (Store.History.Count == 0)
+        if (s.FRandomShowCountSummary)
         {
-            listStack.Children.Add(new TextBlock { Text = "暂无抽选历史记录。", Opacity = 0.68 });
+            var summaryBlock = new TextBlock
+            {
+                Text = $"奖品总数: {totalStock} | 剩余库存: {remainingStock}",
+                FontSize = 13,
+                Foreground = ResolveBrush("TextFillColorSecondaryBrush", "#FF5C5C5C"),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                TextAlignment = TextAlignment.Center,
+                Margin = new Thickness(0, 2, 0, 0)
+            };
+            _activeCountSummaryText = summaryBlock;
+            panel.Children.Add(summaryBlock);
+        }
+
+        var onLeft = CurrentSettings.FRandomControlPanelOnLeft;
+        var root = new Grid { ColumnDefinitions = ColumnDefinitions.Parse("Auto,*,Auto") };
+        var scaledPanel = new Viewbox
+        {
+            Width = 236,
+            StretchDirection = StretchDirection.Both,
+            Child = panel
+        };
+        if (onLeft)
+        {
+            scaledPanel.Margin = new Thickness(26, 0, 12, 24);
+            scaledPanel.HorizontalAlignment = HorizontalAlignment.Left;
+            scaledPanel.VerticalAlignment = VerticalAlignment.Bottom;
+            root.Children.Add(SetCol(scaledPanel, 0));
+            root.Children.Add(SetCol(stage, 1));
         }
         else
         {
-            foreach (var h in Store.History.Take(30))
-            {
-                var names = string.Join("、", h.Items.Select(i => i.DisplayName));
-                var modeLabel = h.Mode switch
-                {
-                    FRandomDrawMode.RollCall => "课堂点名",
-                    FRandomDrawMode.QuickDraw => "极速闪抽",
-                    FRandomDrawMode.Lottery => "课堂抽奖",
-                    FRandomDrawMode.RandomNumber => "随机数",
-                    _ => "抽选"
-                };
-                listStack.Children.Add(new Border
-                {
-                    Padding = new Thickness(12, 9),
-                    CornerRadius = new CornerRadius(8),
-                    Background = new SolidColorBrush(Color.Parse("#10888888")),
-                    Child = new Grid
-                    {
-                        ColumnDefinitions = ColumnDefinitions.Parse("*,Auto"),
-                        Children =
-                        {
-                            new StackPanel
-                            {
-                                Spacing = 2,
-                                Children =
-                                {
-                                    new TextBlock { Text = names, FontSize = 13.5, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap },
-                                    new TextBlock { Text = $"{h.SourceName} · {modeLabel} · {h.AlgorithmLabel}", FontSize = 11.5, Opacity = 0.7 }
-                                }
-                            },
-                            SetCol(new TextBlock
-                            {
-                                Text = h.TimestampUtc.ToLocalTime().ToString("MM-dd HH:mm:ss"),
-                                FontSize = 11.5,
-                                Opacity = 0.65,
-                                VerticalAlignment = VerticalAlignment.Center
-                            }, 1)
-                        }
-                    }
-                });
-            }
+            scaledPanel.Margin = new Thickness(12, 0, 26, 24);
+            scaledPanel.HorizontalAlignment = HorizontalAlignment.Right;
+            scaledPanel.VerticalAlignment = VerticalAlignment.Bottom;
+            root.Children.Add(SetCol(stage, 1));
+            root.Children.Add(SetCol(scaledPanel, 2));
         }
 
-        host.Children.Add(WrapCard(listStack));
+        return root;
     }
 
-    // 公平校验
+    // 历史记录页（顶部「点名历史 | 抽奖历史」分段 + 筛选栏 + 表格 + 底部分页）
 
-    private void BuildProofPlaybackTab(StackPanel host)
+    private Control BuildHistoryPage()
     {
-        host.Children.Add(CreatePageHeader("透明公平校验与回放",
-            "选用「可验证公开透明随机」时，每次抽选都会生成可独立复算的校验凭证；演示编排批次绝不伪造凭证。"));
-
-        var proofEntries = Store.History.Where(h => h.VerifiableProof is not null || h.IsOrchestrated).Take(20).ToList();
-        if (proofEntries.Count == 0)
+        var root = new Grid
         {
-            host.Children.Add(WrapCard(new TextBlock
-            {
-                Text = "当前暂无校验记录。可在「设置 → 课堂点名与计时 → 名册与抽选」将抽选策略切为「可验证公开透明随机」后体验一次点名。",
-                TextWrapping = TextWrapping.Wrap,
-                Opacity = 0.78
-            }));
-            return;
-        }
-
-        foreach (var entry in proofEntries)
-        {
-            if (entry.IsOrchestrated || entry.VerifiableProof is null)
-            {
-                host.Children.Add(WrapCard(new StackPanel
-                {
-                    Spacing = 4,
-                    Children =
-                    {
-                        new TextBlock { Text = $"{entry.TimestampUtc.ToLocalTime():HH:mm:ss} · {string.Join("、", entry.Items.Select(i => i.DisplayName))}", FontWeight = FontWeight.SemiBold },
-                        new TextBlock { Text = "公开课演示编排批次：按透明原则未生成公平校验凭证。", FontSize = 12, Foreground = new SolidColorBrush(Color.Parse("#FFFB8C00")) }
-                    }
-                }));
-                continue;
-            }
-
-            var proof = entry.VerifiableProof;
-            var verifyResultText = new TextBlock { FontSize = 12, Opacity = 0.82, TextWrapping = TextWrapping.Wrap };
-            var replayBtn = new Button { Content = "独立重演验算", Classes = { "accent" }, Padding = new Thickness(12, 6), CornerRadius = new CornerRadius(6) };
-            replayBtn.Click += (_, _) =>
-            {
-                var (ok, detail) = ChaCha20VerifiableEngine.VerifyAndReplay(proof);
-                verifyResultText.Text = ok ? $"验算一致：{detail}" : $"验算不一致：{detail}";
-                verifyResultText.Foreground = new SolidColorBrush(ok ? Color.Parse("#FF10B981") : Color.Parse("#FFE53935"));
-            };
-
-            host.Children.Add(WrapCard(new StackPanel
-            {
-                Spacing = 6,
-                Children =
-                {
-                    new Grid
-                    {
-                        ColumnDefinitions = ColumnDefinitions.Parse("*,Auto"),
-                        Children =
-                        {
-                            new StackPanel
-                            {
-                                Children =
-                                {
-                                    new TextBlock { Text = $"{entry.TimestampUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss} · 抽中：{string.Join("、", entry.Items.Select(i => i.DisplayName))}", FontWeight = FontWeight.SemiBold },
-                                    new TextBlock { Text = $"种子 {proof.SeedHex[..16]}… · 摘要 {proof.ResultDigestSha256[..16]}…", FontSize = 11.5, FontFamily = new FontFamily("Consolas"), Opacity = 0.68 }
-                                }
-                            },
-                            SetCol(replayBtn, 1)
-                        }
-                    },
-                    verifyResultText
-                }
-            }));
-        }
-    }
-
-    // 文案与编排
-
-    private void BuildOrchestrationAndTextLibTab(StackPanel host)
-    {
-        host.Children.Add(CreatePageHeader("播报文案库与演示编排", "编辑趣味语音播报模板；公开课演示编排默认锁定关闭，需经确认与教师验证方可解锁。"));
-
-        var templatesBox = new TextBox
-        {
-            AcceptsReturn = true,
-            Height = 104,
-            Text = string.Join(Environment.NewLine, Store.TextLibrary.RollCallTemplates),
-            PlaceholderText = "每行一条播报文案，支持占位符 {name}（姓名）、{id}（学号）、{group}（小组）"
-        };
-        var seqCheck = new CheckBox { Content = "按顺序轮播文案（取消勾选则随机挑选）", IsChecked = Store.TextLibrary.UseSequentialOrder };
-        var saveLibBtn = new Button { Content = "保存文案库", Classes = { "accent" }, Padding = new Thickness(14, 6), CornerRadius = new CornerRadius(6) };
-        saveLibBtn.Click += async (_, _) =>
-        {
-            Store.TextLibrary.UseSequentialOrder = seqCheck.IsChecked == true;
-            Store.TextLibrary.RollCallTemplates = (templatesBox.Text ?? string.Empty)
-                .Replace("\r\n", "\n", StringComparison.Ordinal)
-                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .ToList();
-            await Store.SaveTextLibraryAsync();
-            StatusFooterText.Text = $"已保存 {Store.TextLibrary.RollCallTemplates.Count} 条自定义播报文案。";
+            RowDefinitions = RowDefinitions.Parse("Auto,Auto,*,Auto"),
+            RowSpacing = 12,
+            Margin = new Thickness(28, 18, 28, 18)
         };
 
-        host.Children.Add(WrapCard(new StackPanel
-        {
-            Spacing = 10,
-            Children =
+        // 顶部居中分段切换：点名历史 | 抽奖历史
+        var pivot = BuildSegmentedPivot(
+            ["点名历史", "抽奖历史"],
+            _historySubTab,
+            idx =>
             {
-                new TextBlock { Text = "自定义趣味播报文案库", FontSize = 14, FontWeight = FontWeight.SemiBold },
-                templatesBox,
-                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14, Children = { seqCheck, saveLibBtn } }
-            }
-        }));
-
-        var settings = App.CurrentApp.SettingsService.Current;
-        if (!_orchestrationSessionUnlocked)
-        {
-            string[] gatePrompts =
-            [
-                "确认 1/3：我已知晓演示编排仅用于公开课演练等特殊场合，会影响常规随机抽选。",
-                "确认 2/3：我已知晓启用编排期间系统绝不生成虚假公平校验凭证，且相关数据仅保存在本地。",
-                "确认 3/3：请通过教师身份验证以解锁本次会话的演示编排编辑区。"
-            ];
-
-            var stepIdx = Math.Clamp(_orchestrationGateStep, 0, 2);
-            var localPwdBox = new TextBox
-            {
-                Width = 210,
-                PasswordChar = '•',
-                PlaceholderText = "输入本地教师口令",
-                IsVisible = stepIdx == 2 && Security.HasLocalPasswordConfigured()
-            };
-
-            var gateBtn = new Button
-            {
-                Content = stepIdx < 2 ? $"我已知晓，继续 ({stepIdx + 1}/3)" : "验证身份并解锁",
-                Padding = new Thickness(14, 7),
-                CornerRadius = new CornerRadius(7)
-            };
-            gateBtn.Click += async (_, _) =>
-            {
-                if (_orchestrationGateStep < 2)
-                {
-                    _orchestrationGateStep++;
-                    RenderActivePage();
-                    return;
-                }
-
-                var auth = await Security.TryAuthorizeViaHostAsync(SecurityProtectScope.Orchestration);
-                if (!auth.Authorized && auth.NeedLocalPasswordPrompt)
-                {
-                    if (!Security.VerifyLocalPassword(localPwdBox.Text ?? string.Empty))
-                    {
-                        StatusFooterText.Text = "本地教师口令不正确，未解锁演示编排区。";
-                        return;
-                    }
-                }
-                else if (!auth.Authorized)
-                {
-                    StatusFooterText.Text = auth.Message;
-                    return;
-                }
-
-                _orchestrationSessionUnlocked = true;
-                StatusFooterText.Text = "身份验证通过，已解锁本次会话的演示编排区。";
+                _historySubTab = idx;
+                _historyPageIndex = 1;
                 RenderActivePage();
+            });
+        root.Children.Add(SetRow(pivot, 0));
+
+        // 筛选条 + 刷新
+        var filterGrid = new Grid
+        {
+            ColumnDefinitions = ColumnDefinitions.Parse("*,*,*,Auto"),
+            ColumnSpacing = 8
+        };
+
+        var subjects = new List<(string Key, string Label)> { ("全部", "全部学科") };
+        foreach (var subj in Store.History
+            .Select(h => h.SubjectName)
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            subjects.Add((subj!, subj!));
+        }
+
+        if (_historySubTab == 0)
+        {
+            var rosterOptions = Store.Rosters.Select(r => (r.RosterId, r.Name)).ToList();
+            if (rosterOptions.Count == 0) rosterOptions.Add(("default", "默认名单"));
+            if (!rosterOptions.Any(o => string.Equals(o.Item1, _historyRosterFilter, StringComparison.OrdinalIgnoreCase)))
+            {
+                _historyRosterFilter = rosterOptions[0].Item1;
+            }
+
+            var rosterCombo = CreateKeyedComboBox(rosterOptions, _historyRosterFilter, key =>
+            {
+                _historyRosterFilter = key;
+                _historyPageIndex = 1;
+                RenderActivePage();
+            });
+
+            var modeCombo = CreateKeyedComboBox(
+            [
+                ("0", "全部记录（成员统计）"),
+                ("1", "逐次抽选明细")
+            ],
+            _historyViewMode.ToString(),
+            key =>
+            {
+                _historyViewMode = key == "1" ? 1 : 0;
+                _historyPageIndex = 1;
+                RenderActivePage();
+            });
+
+            var subjCombo = CreateKeyedComboBox(subjects, _historySubjectFilter, key =>
+            {
+                _historySubjectFilter = key;
+                _historyPageIndex = 1;
+                RenderActivePage();
+            });
+
+            filterGrid.Children.Add(SetCol(rosterCombo, 0));
+            filterGrid.Children.Add(SetCol(modeCombo, 1));
+            filterGrid.Children.Add(SetCol(subjCombo, 2));
+        }
+        else
+        {
+            var poolOptions = new List<(string Key, string Label)> { ("all", "全部奖池") };
+            poolOptions.AddRange(Store.Pools.Select(p => (p.Name, p.Name)));
+            var poolCombo = CreateKeyedComboBox(poolOptions, _historyPoolFilter, key =>
+            {
+                _historyPoolFilter = key;
+                _historyPageIndex = 1;
+                RenderActivePage();
+            });
+
+            var typeLabel = new ComboBox
+            {
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                IsEnabled = false,
+                Items = { new ComboBoxItem { Content = "全部抽奖记录" } },
+                SelectedIndex = 0
             };
 
-            host.Children.Add(WrapCard(new StackPanel
+            var subjCombo = CreateKeyedComboBox(subjects, _historySubjectFilter, key =>
             {
-                Spacing = 10,
-                Children =
+                _historySubjectFilter = key;
+                _historyPageIndex = 1;
+                RenderActivePage();
+            });
+
+            filterGrid.Children.Add(SetCol(poolCombo, 0));
+            filterGrid.Children.Add(SetCol(typeLabel, 1));
+            filterGrid.Children.Add(SetCol(subjCombo, 2));
+        }
+
+        var refreshBtn = new Button
+        {
+            Content = "刷新",
+            Padding = new Thickness(14, 0),
+            Height = 32,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        refreshBtn.Click += (_, _) => RenderActivePage();
+        filterGrid.Children.Add(SetCol(refreshBtn, 3));
+
+        root.Children.Add(SetRow(filterGrid, 1));
+
+        // 表格区域
+        var (tableControl, totalCount, totalPages) = BuildHistoryTable();
+        root.Children.Add(SetRow(tableControl, 2));
+
+        // 底部分页条
+        var pager = BuildPaginationBar(_historyPageIndex, totalPages, totalCount, nextPage =>
+        {
+            _historyPageIndex = Math.Clamp(nextPage, 1, Math.Max(1, totalPages));
+            RenderActivePage();
+        });
+        root.Children.Add(SetRow(pager, 3));
+
+        return root;
+    }
+
+    private (Control Table, int TotalCount, int TotalPages) BuildHistoryTable()
+    {
+        var border = new Border
+        {
+            CornerRadius = new CornerRadius(6),
+            BorderThickness = new Thickness(1),
+            BorderBrush = ResolveBrush("CardStrokeColorDefaultBrush", "#26888888"),
+            Background = ResolveBrush("CardBackgroundFillColorDefaultBrush", "#FFFFFFFF")
+        };
+
+        var outerGrid = new Grid { RowDefinitions = RowDefinitions.Parse("Auto,*") };
+        var rowsPanel = new StackPanel { Spacing = 0 };
+
+        int totalCount;
+        int totalPages;
+
+        if (_historySubTab == 0 && _historyViewMode == 0)
+        {
+            // 成员统计视图（与截图 2 保持一致的 6 列：序号/编号、名称、性别、分组、点名次数、权重）
+            const string colSpec = "0.8*,1.4*,0.8*,1*,0.9*,0.8*";
+            outerGrid.Children.Add(SetRow(BuildHistoryHeader(colSpec, "序号/编号", "名称", "性别", "分组", "点名次数", "权重"), 0));
+
+            var roster = Store.GetActiveRoster(_historyRosterFilter);
+            var historyCounts = Store.History
+                .Where(h => h.Mode is FRandomDrawMode.RollCall or FRandomDrawMode.QuickDraw)
+                .Where(h => string.Equals(h.SourceName, roster.Name, StringComparison.OrdinalIgnoreCase))
+                .Where(h => _historySubjectFilter == "全部" || string.Equals(h.SubjectName, _historySubjectFilter, StringComparison.OrdinalIgnoreCase))
+                .SelectMany(h => h.Items)
+                .GroupBy(i => i.DisplayName, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+
+            var allRows = roster.Students.Select((st, idx) =>
+            {
+                var key = ClassRoster.GetStudentKey(st);
+                var count = _historySubjectFilter == "全部"
+                    ? Math.Max(roster.PickCountMap.GetValueOrDefault(key, 0), historyCounts.GetValueOrDefault(st.Name, 0))
+                    : historyCounts.GetValueOrDefault(st.Name, 0);
+                return (
+                    Id: string.IsNullOrWhiteSpace(st.Id) ? (idx + 1).ToString() : st.Id,
+                    Name: st.Name,
+                    Gender: string.IsNullOrWhiteSpace(st.Gender) ? "-" : st.Gender,
+                    Group: string.IsNullOrWhiteSpace(st.Group) ? "-" : st.Group,
+                    Count: count,
+                    Weight: st.Weight.ToString("0.##")
+                );
+            }).ToList();
+
+            totalCount = allRows.Count;
+            totalPages = Math.Max(1, (int)Math.Ceiling(totalCount / (double)HistoryPageSize));
+            _historyPageIndex = Math.Clamp(_historyPageIndex, 1, totalPages);
+
+            var pageSlice = allRows.Skip((_historyPageIndex - 1) * HistoryPageSize).Take(HistoryPageSize).ToList();
+            if (pageSlice.Count == 0)
+            {
+                rowsPanel.Children.Add(CreateEmptyTablePlaceholder("当前名册暂无成员记录"));
+            }
+            else
+            {
+                foreach (var r in pageSlice)
                 {
-                    CreateIconLabelRow(FluentIcons.LockClosedRegular, "公开课演示编排区（已锁定）", 14, FontWeight.SemiBold),
-                    new TextBlock { Text = gatePrompts[stepIdx], FontSize = 12.5, Opacity = 0.8, TextWrapping = TextWrapping.Wrap },
-                    new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { localPwdBox, gateBtn } }
+                    rowsPanel.Children.Add(BuildHistoryDataRow(colSpec, r.Id, r.Name, r.Gender, r.Group, r.Count.ToString(), r.Weight));
                 }
-            }));
+            }
+        }
+        else if (_historySubTab == 0)
+        {
+            // 点名逐次明细
+            const string colSpec = "1.4*,1.6*,1*,1*,0.8*";
+            outerGrid.Children.Add(SetRow(BuildHistoryHeader(colSpec, "抽选时间", "抽中成员", "所属名册", "方式", "学科"), 0));
+
+            var roster = Store.GetActiveRoster(_historyRosterFilter);
+            var filtered = Store.History
+                .Where(h => h.Mode is FRandomDrawMode.RollCall or FRandomDrawMode.QuickDraw or FRandomDrawMode.RandomNumber)
+                .Where(h => h.Mode == FRandomDrawMode.RandomNumber || string.Equals(h.SourceName, roster.Name, StringComparison.OrdinalIgnoreCase))
+                .Where(h => _historySubjectFilter == "全部" || string.Equals(h.SubjectName, _historySubjectFilter, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            totalCount = filtered.Count;
+            totalPages = Math.Max(1, (int)Math.Ceiling(totalCount / (double)HistoryPageSize));
+            _historyPageIndex = Math.Clamp(_historyPageIndex, 1, totalPages);
+
+            var slice = filtered.Skip((_historyPageIndex - 1) * HistoryPageSize).Take(HistoryPageSize).ToList();
+            if (slice.Count == 0)
+            {
+                rowsPanel.Children.Add(CreateEmptyTablePlaceholder("暂无点名历史明细"));
+            }
+            else
+            {
+                foreach (var h in slice)
+                {
+                    var modeLabel = h.Mode switch
+                    {
+                        FRandomDrawMode.QuickDraw => "闪抽",
+                        FRandomDrawMode.RandomNumber => "数字",
+                        _ => "点名"
+                    };
+                    rowsPanel.Children.Add(BuildHistoryDataRow(
+                        colSpec,
+                        h.TimestampUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss"),
+                        string.Join("、", h.Items.Select(i => i.DisplayName)),
+                        h.SourceName,
+                        modeLabel,
+                        string.IsNullOrWhiteSpace(h.SubjectName) ? "-" : h.SubjectName));
+                }
+            }
+        }
+        else
+        {
+            // 抽奖历史
+            const string colSpec = "1.4*,1.6*,1.1*,1*,0.8*";
+            outerGrid.Children.Add(SetRow(BuildHistoryHeader(colSpec, "抽奖时间", "抽中奖品", "所属奖池", "备注", "学科"), 0));
+
+            var filtered = Store.History
+                .Where(h => h.Mode == FRandomDrawMode.Lottery)
+                .Where(h => _historyPoolFilter == "all" || string.Equals(h.SourceName, _historyPoolFilter, StringComparison.OrdinalIgnoreCase))
+                .Where(h => _historySubjectFilter == "全部" || string.Equals(h.SubjectName, _historySubjectFilter, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            totalCount = filtered.Count;
+            totalPages = Math.Max(1, (int)Math.Ceiling(totalCount / (double)HistoryPageSize));
+            _historyPageIndex = Math.Clamp(_historyPageIndex, 1, totalPages);
+
+            var slice = filtered.Skip((_historyPageIndex - 1) * HistoryPageSize).Take(HistoryPageSize).ToList();
+            if (slice.Count == 0)
+            {
+                rowsPanel.Children.Add(CreateEmptyTablePlaceholder("暂无抽奖历史记录"));
+            }
+            else
+            {
+                foreach (var h in slice)
+                {
+                    var firstSub = h.Items.FirstOrDefault()?.Subtitle ?? "-";
+                    rowsPanel.Children.Add(BuildHistoryDataRow(
+                        colSpec,
+                        h.TimestampUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss"),
+                        string.Join("、", h.Items.Select(i => i.DisplayName)),
+                        h.SourceName,
+                        firstSub,
+                        string.IsNullOrWhiteSpace(h.SubjectName) ? "-" : h.SubjectName));
+                }
+            }
+        }
+
+        outerGrid.Children.Add(SetRow(new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = rowsPanel
+        }, 1));
+
+        border.Child = outerGrid;
+        return (border, totalCount, totalPages);
+    }
+
+    // 中央结果舞台与等宽稳定槽位构件
+
+    private void RefreshInlineCountSummary(string pageId)
+    {
+        if (_activeCountSummaryText is null) return;
+
+        if (pageId == "lottery")
+        {
+            var pool = Store.GetActivePool(_selectedPoolId);
+            var totalStock = pool.Prizes.Sum(p => Math.Max(0, p.TotalStock));
+            var remainingStock = pool.Prizes.Sum(p => Math.Max(0, p.RemainingStock));
+            _activeCountSummaryText.Text = $"奖品总数: {totalStock} | 剩余库存: {remainingStock}";
             return;
         }
 
-        var profile = Store.OrchestrationProfiles.FirstOrDefault() ?? new OrchestrationProfile();
-        if (Store.OrchestrationProfiles.Count == 0) Store.OrchestrationProfiles.Add(profile);
+        var isNumberMode = string.Equals(_selectedRosterId, NumberModeRosterTag, StringComparison.Ordinal);
+        if (isNumberMode)
+        {
+            _activeCountSummaryText.Text = $"数字范围: {_numberMin} – {_numberMax} | 共 {Math.Max(0, _numberMax - _numberMin + 1)} 个";
+            return;
+        }
 
-        var enableToggle = new ToggleSwitch { IsChecked = settings.FRandomOrchestrationEnabled, OnContent = "已开启", OffContent = "已关闭" };
-        enableToggle.IsCheckedChanged += (_, _) =>
-        {
-            settings.FRandomOrchestrationEnabled = enableToggle.IsChecked == true;
-            _ = App.CurrentApp.SettingsService.SaveAsync(settings, ["frandom.orchestration.enabled"]);
-        };
-
-        var followCourseCheck = new CheckBox
-        {
-            Content = "按 ClassFabric 课表当前学科自动切换演示方案",
-            IsChecked = settings.FRandomOrchestrationFollowHostCourse
-        };
-        followCourseCheck.IsCheckedChanged += (_, _) =>
-        {
-            settings.FRandomOrchestrationFollowHostCourse = followCourseCheck.IsChecked == true;
-            _ = App.CurrentApp.SettingsService.SaveAsync(settings, ["frandom.orchestration.followHostCourse"]);
-        };
-
-        var subjectBox = new TextBox { Width = 200, Text = profile.BoundSubjectName ?? string.Empty, PlaceholderText = "绑定学科（留空为通用）" };
-        var seqBox = new TextBox
-        {
-            AcceptsReturn = true,
-            Height = 96,
-            Text = string.Join(Environment.NewLine, profile.OrderedTargetNames),
-            PlaceholderText = "每行输入一位按顺序演示的同学姓名"
-        };
-        var saveOrchBtn = new Button { Content = "保存演示方案", Classes = { "accent" }, Padding = new Thickness(14, 7), CornerRadius = new CornerRadius(7) };
-        saveOrchBtn.Click += async (_, _) =>
-        {
-            profile.BoundSubjectName = string.IsNullOrWhiteSpace(subjectBox.Text) ? null : subjectBox.Text.Trim();
-            profile.OrderedTargetNames = (seqBox.Text ?? string.Empty)
-                .Replace("\r\n", "\n", StringComparison.Ordinal)
-                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .ToList();
-            profile.CursorIndex = 0;
-            await Store.SaveOrchestrationProfilesAsync();
-            StatusFooterText.Text = $"已保存演示方案（共 {profile.OrderedTargetNames.Count} 步）。";
-        };
-
-        host.Children.Add(WrapCard(new StackPanel
-        {
-            Spacing = 10,
-            Children =
-            {
-                new TextBlock { Text = "公开课演示编排（本次会话已解锁）", FontSize = 14, FontWeight = FontWeight.SemiBold },
-                enableToggle,
-                followCourseCheck,
-                subjectBox,
-                seqBox,
-                saveOrchBtn
-            }
-        }));
+        var roster = Store.GetActiveRoster(_selectedRosterId);
+        var filtered = GetFilteredStudents(roster);
+        var drawnSet = roster.DrawnStudentKeys.ToHashSet(StringComparer.Ordinal);
+        var remainCount = filtered.Count(st => !drawnSet.Contains(ClassRoster.GetStudentKey(st)));
+        _activeCountSummaryText.Text = $"成员数量: {filtered.Count} | 剩余数量: {remainCount}";
     }
 
-    // 通用 UI 辅助组件
-
-    private static Border CreateHighlightResultPill(string primaryText, string? subText, bool isMonospace = false)
+    private Control BuildStableRollingStage(
+        IReadOnlyList<string> pool,
+        int slotCount,
+        double slotWidth,
+        InkGlideSettings s)
     {
-        var stack = new StackPanel { Spacing = 2, HorizontalAlignment = HorizontalAlignment.Center };
-        stack.Children.Add(new TextBlock
+        _stageSlots.Clear();
+        var baseFontSize = Math.Clamp(s.FRandomResultFontSize, 24, 96);
+        var effectiveFontSize = ComputeEffectiveStageFontSize(baseFontSize, slotCount);
+        var cardBg = ResolveBrush("CardBackgroundFillColorDefaultBrush", "#FFFFFFFF");
+        var cardBorder = ResolveBrush("CardStrokeColorDefaultBrush", "#28888888");
+
+        var wrap = new WrapPanel
         {
-            Text = primaryText,
-            FontSize = 26,
-            FontWeight = FontWeight.Bold,
-            FontFamily = isMonospace ? new FontFamily("Consolas, Segoe UI") : FontFamily.Default,
-            HorizontalAlignment = HorizontalAlignment.Center
-        });
-        if (!string.IsNullOrWhiteSpace(subText))
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        for (var i = 0; i < slotCount; i++)
         {
-            stack.Children.Add(new TextBlock
+            var label = new TextBlock
             {
-                Text = subText,
-                FontSize = 11.5,
-                Opacity = 0.72,
-                HorizontalAlignment = HorizontalAlignment.Center
+                Text = pool.Count > 0 ? pool[i % pool.Count] : "...",
+                FontSize = effectiveFontSize,
+                FontWeight = FontWeight.Bold,
+                TextAlignment = TextAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                MaxLines = 1,
+                Opacity = 0.78
+            };
+
+            var translate = new TranslateTransform(0, 0);
+            var scale = new ScaleTransform(1, 1);
+            var rotate = new RotateTransform(0);
+            var group = new TransformGroup { Children = [translate, scale, rotate] };
+
+            var frame = new Border
+            {
+                MinWidth = slotWidth,
+                Margin = s.FRandomResultCardStyle ? new Thickness(10) : new Thickness(14, 10),
+                Padding = s.FRandomResultCardStyle ? new Thickness(22, 16) : new Thickness(10, 6),
+                CornerRadius = new CornerRadius(10),
+                Background = s.FRandomResultCardStyle ? cardBg : Brushes.Transparent,
+                BorderBrush = s.FRandomResultCardStyle ? cardBorder : Brushes.Transparent,
+                BorderThickness = new Thickness(s.FRandomResultCardStyle ? 1 : 0),
+                RenderTransformOrigin = new RelativePoint(0.5, 0.5, RelativeUnit.Relative),
+                RenderTransform = group,
+                Child = label
+            };
+
+            _stageSlots.Add(new StageSlotVisual
+            {
+                Frame = frame,
+                RollingText = label,
+                Translate = translate,
+                Scale = scale,
+                Rotate = rotate,
+                IsLocked = false
             });
+            wrap.Children.Add(frame);
+        }
+
+        return new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Padding = new Thickness(28, 24),
+            Content = wrap
+        };
+    }
+
+    private Control BuildResultStage(IReadOnlyList<DrawPickedItem> items, string emptyHint)
+    {
+        var s = CurrentSettings;
+        var baseFontSize = Math.Clamp(s.FRandomResultFontSize, 24, 96);
+
+        if (items.Count == 0)
+        {
+            return new TextBlock
+            {
+                Text = emptyHint,
+                FontSize = 20,
+                FontWeight = FontWeight.Medium,
+                Foreground = ResolveBrush("TextFillColorTertiaryBrush", "#FF8C8C8C"),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextAlignment = TextAlignment.Center,
+                Margin = new Thickness(32, 24)
+            };
+        }
+
+        var effectiveFontSize = ComputeEffectiveStageFontSize(baseFontSize, items.Count);
+        var slotWidth = ComputeStableSlotWidth([], items, items.Count, s);
+        var wrap = new WrapPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        for (var i = 0; i < items.Count; i++)
+        {
+            wrap.Children.Add(BuildStageItemVisual(items[i], effectiveFontSize, slotWidth, s));
+        }
+
+        return new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Padding = new Thickness(28, 24),
+            Content = wrap
+        };
+    }
+
+    private string FormatStageItemTitle(DrawPickedItem item)
+    {
+        var showIdPrefix = CurrentSettings.FRandomShowIdInStage && !string.IsNullOrWhiteSpace(item.StudentId);
+        return showIdPrefix ? $"{item.StudentId}  {item.DisplayName}" : item.DisplayName;
+    }
+
+    private double ComputeStableSlotWidth(
+        IReadOnlyList<string> poolLabels,
+        IReadOnlyList<DrawPickedItem> finalItems,
+        int slotCount,
+        InkGlideSettings s)
+    {
+        var baseFontSize = Math.Clamp(s.FRandomResultFontSize, 24, 96);
+        var fontSize = ComputeEffectiveStageFontSize(baseFontSize, slotCount);
+
+        double maxVisualUnits = 3.2;
+        foreach (var label in poolLabels.Take(80))
+        {
+            maxVisualUnits = Math.Max(maxVisualUnits, EstimateVisualTextUnits(label));
+        }
+
+        foreach (var item in finalItems)
+        {
+            maxVisualUnits = Math.Max(maxVisualUnits, EstimateVisualTextUnits(FormatStageItemTitle(item)));
+        }
+
+        var extra = s.FRandomResultCardStyle ? 56.0 : 28.0;
+        if (s.FRandomBatchAvatarEnabled)
+        {
+            extra += 48.0;
+        }
+
+        var rawWidth = Math.Ceiling(maxVisualUnits * fontSize * 1.04 + extra);
+        var cap = slotCount <= 1 ? 560.0 : (slotCount <= 4 ? 360.0 : 280.0);
+        return Math.Clamp(rawWidth, s.FRandomResultCardStyle ? 176.0 : 128.0, cap);
+    }
+
+    private static double EstimateVisualTextUnits(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return 0;
+        double units = 0;
+        foreach (var ch in text)
+        {
+            units += ch > 0x2E7F ? 1.0 : 0.58;
+        }
+        return units;
+    }
+
+    private static double ComputeEffectiveStageFontSize(double baseFontSize, int itemCount) => itemCount switch
+    {
+        <= 2 => baseFontSize,
+        <= 5 => Math.Max(28, Math.Round(baseFontSize * 0.84)),
+        <= 10 => Math.Max(24, Math.Round(baseFontSize * 0.70)),
+        _ => Math.Max(20, Math.Round(baseFontSize * 0.58))
+    };
+
+    private Control BuildStageItemVisual(DrawPickedItem item, double fontSize, double slotWidth, InkGlideSettings s)
+    {
+        var content = BuildStageItemContent(item, fontSize, s);
+        if (s.FRandomResultCardStyle)
+        {
+            return new Border
+            {
+                MinWidth = slotWidth,
+                Margin = new Thickness(10),
+                Padding = new Thickness(22, 16),
+                CornerRadius = new CornerRadius(10),
+                Background = ResolveBrush("CardBackgroundFillColorDefaultBrush", "#FFFFFFFF"),
+                BorderBrush = ResolveBrush("CardStrokeColorDefaultBrush", "#28888888"),
+                BorderThickness = new Thickness(1),
+                Child = content
+            };
         }
 
         return new Border
         {
-            Margin = new Thickness(6),
-            Padding = new Thickness(20, 10),
-            CornerRadius = new CornerRadius(12),
-            Background = new SolidColorBrush(Color.Parse("#1C2563EB")),
-            BorderBrush = new SolidColorBrush(Color.Parse("#482563EB")),
-            BorderThickness = new Thickness(1),
-            Child = stack
+            MinWidth = slotWidth,
+            Margin = new Thickness(14, 10),
+            Padding = new Thickness(10, 6),
+            Child = content
         };
     }
 
-    private static Button CreateStepperButton(string glyph, Action onClick)
+    private Control BuildStageItemContent(DrawPickedItem item, double fontSize, InkGlideSettings s)
     {
-        var btn = new Button
+        var showIdPrefix = s.FRandomShowIdInStage && !string.IsNullOrWhiteSpace(item.StudentId);
+
+        var nameText = showIdPrefix
+            ? $"{item.StudentId}  {item.DisplayName}"
+            : item.DisplayName;
+
+        var textCol = new StackPanel
         {
-            Width = 30,
-            Height = 30,
-            Padding = new Thickness(0),
-            CornerRadius = new CornerRadius(6),
-            Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            Content = CreateIconText(glyph, 13)
+            Spacing = 4,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
         };
-        btn.Click += (_, _) => onClick();
-        return btn;
-    }
 
-    private static TextBlock CreateIconText(string glyph, double fontSize, double opacity = 1.0) => new()
-    {
-        Text = glyph,
-        FontFamily = SuiteUiResources.FluentIconsFontFamily,
-        FontSize = fontSize,
-        Opacity = opacity,
-        HorizontalAlignment = HorizontalAlignment.Center,
-        VerticalAlignment = VerticalAlignment.Center
-    };
-
-    private static StackPanel CreateIconLabelRow(string glyph, string text, double fontSize, FontWeight? weight = null) => new()
-    {
-        Orientation = Orientation.Horizontal,
-        Spacing = 7,
-        VerticalAlignment = VerticalAlignment.Center,
-        Children =
+        textCol.Children.Add(new TextBlock
         {
-            CreateIconText(glyph, fontSize),
-            new TextBlock
-            {
-                Text = text,
-                FontSize = fontSize,
-                FontWeight = weight ?? FontWeight.Normal,
-                VerticalAlignment = VerticalAlignment.Center
-            }
-        }
-    };
-
-    private static Canvas CreateAnalogClockCanvas() => new()
-    {
-        Width = 172,
-        Height = 172,
-        HorizontalAlignment = HorizontalAlignment.Center
-    };
-
-    private static void DrawAnalogHands(Canvas canvas, double primaryUnit, double seconds, bool isStopwatch, double? minuteHand = null)
-    {
-        canvas.Children.Clear();
-        const double cx = 86;
-        const double cy = 86;
-        const double radius = 78;
-
-        canvas.Children.Add(new Ellipse
-        {
-            Width = radius * 2,
-            Height = radius * 2,
-            Stroke = new SolidColorBrush(Color.Parse("#55888888")),
-            StrokeThickness = 2
+            Text = nameText,
+            FontSize = fontSize,
+            FontWeight = FontWeight.Bold,
+            TextAlignment = TextAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            TextWrapping = TextWrapping.Wrap,
+            MaxWidth = 760
         });
-        Canvas.SetLeft(canvas.Children[^1], cx - radius);
-        Canvas.SetTop(canvas.Children[^1], cy - radius);
 
-        for (var i = 0; i < 12; i++)
+        var tagParts = new List<string>();
+        if (s.FRandomShowStudentTags)
         {
-            var rad = (i * 30.0 - 90.0) * Math.PI / 180.0;
-            canvas.Children.Add(new Line
+            if (!string.IsNullOrWhiteSpace(item.Group)) tagParts.Add(item.Group);
+            if (!string.IsNullOrWhiteSpace(item.Gender)) tagParts.Add(item.Gender);
+        }
+        if (!string.IsNullOrWhiteSpace(item.Subtitle))
+        {
+            tagParts.Add(item.Subtitle);
+        }
+
+        if (tagParts.Count > 0)
+        {
+            textCol.Children.Add(new TextBlock
             {
-                StartPoint = new Point(cx + (radius - 10) * Math.Cos(rad), cy + (radius - 10) * Math.Sin(rad)),
-                EndPoint = new Point(cx + (radius - 2) * Math.Cos(rad), cy + (radius - 2) * Math.Sin(rad)),
-                Stroke = new SolidColorBrush(Color.Parse("#88888888")),
-                StrokeThickness = i % 3 == 0 ? 2.2 : 1.2
+                Text = string.Join(" · ", tagParts),
+                FontSize = 13,
+                Foreground = ResolveBrush("TextFillColorSecondaryBrush", "#FF6B7280"),
+                HorizontalAlignment = HorizontalAlignment.Center
             });
         }
 
-        var primaryDeg = primaryUnit * 6.0 - 90.0;
-        canvas.Children.Add(CreateHandLine(cx, cy, primaryDeg, isStopwatch ? 48 : 42, 3.2, Color.Parse("#FF3B82F6")));
-
-        if (minuteHand is { } minVal)
+        Control content = textCol;
+        if (s.FRandomBatchAvatarEnabled && !string.IsNullOrWhiteSpace(item.AvatarPath) && File.Exists(item.AvatarPath))
         {
-            var minDeg = minVal * 6.0 - 90.0;
-            canvas.Children.Add(CreateHandLine(cx, cy, minDeg, 58, 2.4, Color.Parse("#FF10B981")));
-        }
-
-        var secDeg = seconds * 6.0 - 90.0;
-        canvas.Children.Add(CreateHandLine(cx, cy, secDeg, 66, 1.5, Color.Parse("#FFE53935")));
-    }
-
-    private static Line CreateHandLine(double cx, double cy, double angleDeg, double length, double thickness, Color color)
-    {
-        var rad = angleDeg * Math.PI / 180.0;
-        return new Line
-        {
-            StartPoint = new Point(cx, cy),
-            EndPoint = new Point(cx + length * Math.Cos(rad), cy + length * Math.Sin(rad)),
-            Stroke = new SolidColorBrush(color),
-            StrokeThickness = thickness,
-            StrokeLineCap = PenLineCap.Round
-        };
-    }
-
-    private static StackPanel CreatePageHeader(string title, string subtitle) => new()
-    {
-        Spacing = 4,
-        Children =
-        {
-            new TextBlock { Text = title, FontSize = 24, FontWeight = FontWeight.SemiBold },
-            new TextBlock { Text = subtitle, FontSize = 12.5, Opacity = 0.72, TextWrapping = TextWrapping.Wrap }
-        }
-    };
-
-    private static Border WrapCard(Control child, Thickness? padding = null) => new()
-    {
-        Classes = { "settings-card" },
-        Padding = padding ?? new Thickness(16, 14),
-        Child = child
-    };
-
-    private static ComboBox CreateSimpleStringCombo(IReadOnlyList<string> items, string current, Action<string> onChanged)
-    {
-        var combo = new ComboBox { MinWidth = 104 };
-        var idx = 0;
-        for (var i = 0; i < items.Count; i++)
-        {
-            combo.Items.Add(items[i]);
-            if (string.Equals(items[i], current, StringComparison.OrdinalIgnoreCase))
+            var avatarSize = Math.Clamp(Math.Round(fontSize * 1.15), 36, 72);
+            try
             {
-                idx = i;
+                var avatar = new Border
+                {
+                    Width = avatarSize,
+                    Height = avatarSize,
+                    CornerRadius = new CornerRadius(8),
+                    ClipToBounds = true,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = new Image
+                    {
+                        Source = new Bitmap(item.AvatarPath),
+                        Stretch = Stretch.UniformToFill
+                    }
+                };
+                content = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 12,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Children = { avatar, textCol }
+                };
+            }
+            catch
+            {
+                // 头像损坏时静默回退纯文字展示。
             }
         }
 
-        combo.SelectedIndex = idx;
+        return content;
+    }
+
+    private Control BuildRemainingStudentCard(StudentRecord student)
+    {
+        var initial = string.IsNullOrWhiteSpace(student.Name) ? "?" : student.Name.Trim()[0].ToString();
+        var colorIdx = Math.Abs(student.Name.GetHashCode(StringComparison.Ordinal)) % StageAvatarPalette.Length;
+
+        var badge = new Border
+        {
+            Width = 30,
+            Height = 30,
+            CornerRadius = new CornerRadius(15),
+            Background = new SolidColorBrush(StageAvatarPalette[colorIdx]),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock
+            {
+                Text = initial,
+                FontSize = 13,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = Brushes.White,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+
+        var subParts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(student.Id)) subParts.Add($"#{student.Id}");
+        if (!string.IsNullOrWhiteSpace(student.Group)) subParts.Add(student.Group);
+        if (!string.IsNullOrWhiteSpace(student.Gender)) subParts.Add(student.Gender);
+
+        var info = new StackPanel
+        {
+            Spacing = 2,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                new TextBlock
+                {
+                    Text = student.Name,
+                    FontSize = 13.5,
+                    FontWeight = FontWeight.SemiBold,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                },
+                new TextBlock
+                {
+                    Text = subParts.Count > 0 ? string.Join(" · ", subParts) : "未分组",
+                    FontSize = 11.5,
+                    Foreground = ResolveBrush("TextFillColorSecondaryBrush", "#FF6B7280"),
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                }
+            }
+        };
+
+        var grid = new Grid { ColumnDefinitions = ColumnDefinitions.Parse("Auto,*"), ColumnSpacing = 10 };
+        grid.Children.Add(SetCol(badge, 0));
+        grid.Children.Add(SetCol(info, 1));
+
+        return new Border
+        {
+            Width = 182,
+            Margin = new Thickness(0, 0, 8, 8),
+            Padding = new Thickness(10, 9),
+            CornerRadius = new CornerRadius(8),
+            Background = ResolveBrush("CardBackgroundFillColorDefaultBrush", "#FFFFFFFF"),
+            BorderBrush = ResolveBrush("CardStrokeColorDefaultBrush", "#24888888"),
+            BorderThickness = new Thickness(1),
+            Child = grid
+        };
+    }
+
+    private Control BuildRemainingPrizeCard(LotteryPrize prize)
+    {
+        return new Border
+        {
+            Width = 182,
+            Margin = new Thickness(0, 0, 8, 8),
+            Padding = new Thickness(12, 10),
+            CornerRadius = new CornerRadius(8),
+            Background = ResolveBrush("CardBackgroundFillColorDefaultBrush", "#FFFFFFFF"),
+            BorderBrush = ResolveBrush("CardStrokeColorDefaultBrush", "#24888888"),
+            BorderThickness = new Thickness(1),
+            Child = new StackPanel
+            {
+                Spacing = 3,
+                Children =
+                {
+                    new TextBlock { Text = prize.Name, FontSize = 13.5, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis },
+                    new TextBlock { Text = prize.TierLabel, FontSize = 11.5, Foreground = ResolveBrush("TextFillColorSecondaryBrush", "#FF6B7280") },
+                    new TextBlock { Text = $"剩余 {prize.RemainingStock} / {prize.TotalStock}", FontSize = 12, FontWeight = FontWeight.Medium }
+                }
+            }
+        };
+    }
+
+    // 控件构建助手
+
+    private List<StudentRecord> GetFilteredStudents(ClassRoster roster)
+    {
+        IEnumerable<StudentRecord> query = roster.Students.Where(s => s.IsActive);
+        if (!string.IsNullOrWhiteSpace(_selectedGroup) && _selectedGroup != "全部")
+        {
+            query = query.Where(s => string.Equals(s.Group, _selectedGroup, StringComparison.OrdinalIgnoreCase));
+        }
+        if (!string.IsNullOrWhiteSpace(_selectedGender) && _selectedGender != "全部")
+        {
+            query = query.Where(s => string.Equals(s.Gender, _selectedGender, StringComparison.OrdinalIgnoreCase));
+        }
+        return query.ToList();
+    }
+
+    private Grid BuildCountStepper(int current, int min, int max, Action<int> onDelta)
+    {
+        var grid = new Grid { ColumnDefinitions = ColumnDefinitions.Parse("36,*,36"), ColumnSpacing = 8 };
+
+        var minusBtn = new Button
+        {
+            Width = 36,
+            Height = 36,
+            Padding = new Thickness(0),
+            FontSize = 20,
+            Content = "−",
+            IsEnabled = current > min,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center
+        };
+        minusBtn.Click += (_, _) => onDelta(-1);
+
+        var countText = new TextBlock
+        {
+            Text = current.ToString(),
+            FontSize = 18,
+            FontWeight = FontWeight.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        var plusBtn = new Button
+        {
+            Width = 36,
+            Height = 36,
+            Padding = new Thickness(0),
+            FontSize = 20,
+            Content = "+",
+            IsEnabled = current < max,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center
+        };
+        plusBtn.Click += (_, _) => onDelta(1);
+
+        grid.Children.Add(SetCol(minusBtn, 0));
+        grid.Children.Add(SetCol(countText, 1));
+        grid.Children.Add(SetCol(plusBtn, 2));
+        return grid;
+    }
+
+    private Grid BuildRangeRow(string label, int value, Action<int> onChanged)
+    {
+        var grid = new Grid { ColumnDefinitions = ColumnDefinitions.Parse("30,*"), ColumnSpacing = 6 };
+        grid.Children.Add(SetCol(new TextBlock
+        {
+            Text = label,
+            FontSize = 13,
+            Foreground = ResolveBrush("TextFillColorSecondaryBrush", "#FF6B7280"),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        }, 0));
+
+        var num = new NumericUpDown
+        {
+            Minimum = 0,
+            Maximum = 100000,
+            Increment = 1,
+            FormatString = "0",
+            Height = 36,
+            Value = value,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        num.ValueChanged += (_, _) =>
+        {
+            var next = (int)Math.Round((double)(num.Value ?? 0));
+            if (next != value)
+            {
+                onChanged(next);
+            }
+        };
+        grid.Children.Add(SetCol(num, 1));
+        return grid;
+    }
+
+    private Control BuildSegmentedPivot(string[] titles, int activeIndex, Action<int> onSelected)
+    {
+        var accent = ResolveBrush("AccentFillColorDefaultBrush", "#FF0067C0");
+        var activeBg = ResolveBrush("CardBackgroundFillColorDefaultBrush", "#FFFFFFFF");
+        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
+
+        for (var i = 0; i < titles.Length; i++)
+        {
+            var idx = i;
+            var isActive = i == activeIndex;
+            var itemGrid = new Grid { RowDefinitions = RowDefinitions.Parse("*,2.5") };
+            itemGrid.Children.Add(new TextBlock
+            {
+                Text = titles[i],
+                FontSize = 13,
+                FontWeight = isActive ? FontWeight.SemiBold : FontWeight.Normal,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(16, 6, 16, 5)
+            });
+            itemGrid.Children.Add(SetRow(new Border
+            {
+                Height = 2.5,
+                Width = 24,
+                CornerRadius = new CornerRadius(1.5),
+                Background = accent,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Opacity = isActive ? 1 : 0
+            }, 1));
+
+            var btn = new Button
+            {
+                Padding = new Thickness(0),
+                CornerRadius = new CornerRadius(6),
+                Background = isActive ? activeBg : Brushes.Transparent,
+                BorderThickness = new Thickness(isActive ? 1 : 0),
+                BorderBrush = ResolveBrush("CardStrokeColorDefaultBrush", "#24888888"),
+                Content = itemGrid
+            };
+            btn.Click += (_, _) => onSelected(idx);
+            panel.Children.Add(btn);
+        }
+
+        return new Border
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            CornerRadius = new CornerRadius(7),
+            Padding = new Thickness(3),
+            Background = ResolveBrush("SolidBackgroundFillColorSecondaryBrush", "#FFF3F3F3"),
+            BorderThickness = new Thickness(1),
+            BorderBrush = ResolveBrush("DividerStrokeColorDefaultBrush", "#20888888"),
+            Child = panel
+        };
+    }
+
+    private Border BuildHistoryHeader(string colSpec, params string[] headers)
+    {
+        var grid = new Grid
+        {
+            ColumnDefinitions = ColumnDefinitions.Parse(colSpec),
+            Margin = new Thickness(14, 9)
+        };
+        for (var i = 0; i < headers.Length; i++)
+        {
+            grid.Children.Add(SetCol(new TextBlock
+            {
+                Text = headers[i],
+                FontSize = 12,
+                FontWeight = FontWeight.Medium,
+                Foreground = ResolveBrush("TextFillColorSecondaryBrush", "#FF5C5C5C"),
+                VerticalAlignment = VerticalAlignment.Center
+            }, i));
+        }
+
+        return new Border
+        {
+            CornerRadius = new CornerRadius(5, 5, 0, 0),
+            Background = ResolveBrush("SolidBackgroundFillColorSecondaryBrush", "#FFF5F5F5"),
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            BorderBrush = ResolveBrush("DividerStrokeColorDefaultBrush", "#22888888"),
+            Child = grid
+        };
+    }
+
+    private Border BuildHistoryDataRow(string colSpec, params string[] cells)
+    {
+        var grid = new Grid
+        {
+            ColumnDefinitions = ColumnDefinitions.Parse(colSpec),
+            Margin = new Thickness(14, 10)
+        };
+        for (var i = 0; i < cells.Length; i++)
+        {
+            grid.Children.Add(SetCol(new TextBlock
+            {
+                Text = cells[i],
+                FontSize = 13,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            }, i));
+        }
+
+        return new Border
+        {
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            BorderBrush = ResolveBrush("DividerStrokeColorDefaultBrush", "#1C888888"),
+            Child = grid
+        };
+    }
+
+    private Control CreateEmptyTablePlaceholder(string text) => new TextBlock
+    {
+        Text = text,
+        FontSize = 13,
+        Foreground = ResolveBrush("TextFillColorSecondaryBrush", "#FF6B7280"),
+        HorizontalAlignment = HorizontalAlignment.Center,
+        Margin = new Thickness(0, 48)
+    };
+
+    private Control BuildPaginationBar(int currentPage, int totalPages, int totalItems, Action<int> onNavigate)
+    {
+        var prevBtn = new Button
+        {
+            Content = "上一页",
+            Height = 32,
+            Padding = new Thickness(14, 0),
+            IsEnabled = currentPage > 1
+        };
+        prevBtn.Click += (_, _) => onNavigate(currentPage - 1);
+
+        var pageBox = new TextBox
+        {
+            Width = 108,
+            Height = 32,
+            Text = currentPage.ToString(),
+            TextAlignment = TextAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center
+        };
+        pageBox.LostFocus += (_, _) =>
+        {
+            if (int.TryParse(pageBox.Text?.Trim(), out var parsed) && parsed != currentPage)
+            {
+                onNavigate(parsed);
+            }
+            else
+            {
+                pageBox.Text = currentPage.ToString();
+            }
+        };
+
+        var nextBtn = new Button
+        {
+            Content = "下一页",
+            Height = 32,
+            Padding = new Thickness(14, 0),
+            IsEnabled = currentPage < totalPages
+        };
+        nextBtn.Click += (_, _) => onNavigate(currentPage + 1);
+
+        return new StackPanel
+        {
+            Spacing = 6,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Children =
+            {
+                new TextBlock
+                {
+                    Text = $"第 {currentPage} / {totalPages} 页 · 共 {totalItems} 条",
+                    FontSize = 12.5,
+                    Foreground = ResolveBrush("TextFillColorSecondaryBrush", "#FF5C5C5C"),
+                    HorizontalAlignment = HorizontalAlignment.Center
+                },
+                new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 8,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Children = { prevBtn, pageBox, nextBtn }
+                }
+            }
+        };
+    }
+
+    private static ComboBox CreateCenteredComboBox() => new()
+    {
+        Height = 36,
+        HorizontalAlignment = HorizontalAlignment.Stretch,
+        HorizontalContentAlignment = HorizontalAlignment.Center
+    };
+
+    private static ComboBox CreateKeyedCenteredComboBox(
+        IReadOnlyList<(string Key, string Label)> items,
+        string currentKey,
+        Action<string> onChanged)
+    {
+        var combo = CreateCenteredComboBox();
+        var selectedIdx = 0;
+        for (var i = 0; i < items.Count; i++)
+        {
+            combo.Items.Add(new ComboBoxItem
+            {
+                Content = items[i].Label,
+                Tag = items[i].Key,
+                HorizontalContentAlignment = HorizontalAlignment.Center
+            });
+            if (string.Equals(items[i].Key, currentKey, StringComparison.OrdinalIgnoreCase))
+            {
+                selectedIdx = i;
+            }
+        }
+        combo.SelectedIndex = selectedIdx;
         combo.SelectionChanged += (_, _) =>
         {
-            if (combo.SelectedItem is string s)
+            if (combo.SelectedItem is ComboBoxItem { Tag: string key })
             {
-                onChanged(s);
+                onChanged(key);
+            }
+        };
+        return combo;
+    }
+
+    private static ComboBox CreateKeyedComboBox(
+        IReadOnlyList<(string Key, string Label)> items,
+        string currentKey,
+        Action<string> onChanged)
+    {
+        var combo = new ComboBox
+        {
+            Height = 32,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        var selectedIdx = 0;
+        for (var i = 0; i < items.Count; i++)
+        {
+            combo.Items.Add(new ComboBoxItem { Content = items[i].Label, Tag = items[i].Key });
+            if (string.Equals(items[i].Key, currentKey, StringComparison.OrdinalIgnoreCase))
+            {
+                selectedIdx = i;
+            }
+        }
+        combo.SelectedIndex = selectedIdx;
+        combo.SelectionChanged += (_, _) =>
+        {
+            if (combo.SelectedItem is ComboBoxItem { Tag: string key })
+            {
+                onChanged(key);
             }
         };
         return combo;
@@ -1686,6 +1565,12 @@ public sealed partial class FRandomMainWindow
     private static T SetCol<T>(T control, int col) where T : Control
     {
         Grid.SetColumn(control, col);
+        return control;
+    }
+
+    private static T SetRow<T>(T control, int row) where T : Control
+    {
+        Grid.SetRow(control, row);
         return control;
     }
 }

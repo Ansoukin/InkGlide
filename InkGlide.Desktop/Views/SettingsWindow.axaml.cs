@@ -16,8 +16,10 @@ using FluentAvalonia.UI.Controls;
 using FluentAvalonia.UI.Windowing;
 using InkGlide.Core.Models;
 using InkGlide.Core.Suite;
+using InkGlide.Desktop.Services;
 using InkGlide.Desktop.Settings;
 using InkGlide.Platforms.Windows;
+using Microsoft.Extensions.Logging;
 
 namespace InkGlide.Desktop.Views;
 
@@ -49,7 +51,7 @@ public sealed partial class SettingsWindow : FAAppWindow
         TitleBar.Height = 48;
 
         TrySetWindowIcon();
-        VersionBadgeText.Text = $"v{InkGlideCapabilitiesCatalog.AppVersion}";
+        VersionBadgeText.Text = InkGlideBuildInfo.DisplayVersion;
 
         SearchBoxIcon.FontFamily = SuiteUiResources.FluentIconsFontFamily;
         SearchBoxIcon.Text = FluentIcons.SearchRegular;
@@ -65,6 +67,8 @@ public sealed partial class SettingsWindow : FAAppWindow
 
 #if DEBUG
         MenuDebugDiag.IsVisible = true;
+        MenuTestCrash.IsVisible = true;
+        MenuTestHang.IsVisible = true;
 #endif
 
         BuildHierarchicalNavigation();
@@ -93,6 +97,11 @@ public sealed partial class SettingsWindow : FAAppWindow
 
     public void PresentWithContextZOrder(bool elevateAboveCanvas)
     {
+        if (WindowState == WindowState.Minimized)
+        {
+            WindowState = WindowState.Normal;
+        }
+
         Topmost = elevateAboveCanvas;
         if (!IsVisible)
         {
@@ -116,24 +125,26 @@ public sealed partial class SettingsWindow : FAAppWindow
             else
             {
                 await App.CurrentApp.ZOrderManager.UnregisterAsync(WindowId);
-                Win32WindowHelper.SetWindowPos(
-                    handle,
-                    Win32WindowHelper.HwndNoTopMost,
-                    0, 0, 0, 0,
-                    Win32WindowHelper.SwpNoMove | Win32WindowHelper.SwpNoSize | Win32WindowHelper.SwpShowWindow);
             }
 
+            var wasMinimized = Win32WindowHelper.BringToForegroundAndRestore(handle, elevateAboveCanvas);
             Activate();
             App.CurrentApp.WindowCoordinator.RestackAll();
+            DebugConsoleService.WriteLog(
+                LogLevel.Information,
+                "Window",
+                $"唤起 InkGlide 设置窗口（页面={_currentPageId}, 置顶={elevateAboveCanvas}, 从最小化还原={wasMinimized}）");
         }, DispatcherPriority.Loaded);
     }
 
     public void NavigateToPage(string pageId, int subTabIndex = 0)
     {
+        string pageTitle;
         if (string.Equals(pageId, "overview", StringComparison.OrdinalIgnoreCase))
         {
             _currentPageId = "overview";
             _currentSubTabIndex = 0;
+            pageTitle = "概览";
         }
         else
         {
@@ -142,6 +153,7 @@ public sealed partial class SettingsWindow : FAAppWindow
                 ?? SettingsNavigationCatalog.Pages[0];
             _currentPageId = page.Id;
             _currentSubTabIndex = Math.Clamp(subTabIndex, 0, Math.Max(0, page.SubTabs.Length - 1));
+            pageTitle = page.Title;
         }
 
         SearchResultsOverlay.IsVisible = false;
@@ -150,6 +162,11 @@ public sealed partial class SettingsWindow : FAAppWindow
         {
             NavView.SelectedItem = navItem;
         }
+
+        DebugConsoleService.WriteLog(
+            LogLevel.Information,
+            "Navigation",
+            $"InkGlide 设置切换页面：{pageTitle} ({_currentPageId}, 子页 {_currentSubTabIndex})");
 
         RenderCurrentPage();
         ContentScrollViewer.Offset = Vector.Zero;
@@ -500,6 +517,13 @@ public sealed partial class SettingsWindow : FAAppWindow
     }
 
     private void OnDebugDiagClick(object? sender, RoutedEventArgs e) => NavigateToPage("logs", 0);
+
+    private void OnTestCrashClick(object? sender, RoutedEventArgs e) =>
+        throw new InvalidOperationException("调试菜单手动触发的崩溃弹窗自检异常。");
+
+    private void OnTestHangClick(object? sender, RoutedEventArgs e) =>
+        Thread.Sleep(10000);
+
     private void OnRestartAppClick(object? sender, RoutedEventArgs e) => App.CurrentApp.RestartApplication();
     private void OnExitAppClick(object? sender, RoutedEventArgs e) => App.CurrentApp.ShutdownApplication();
 }

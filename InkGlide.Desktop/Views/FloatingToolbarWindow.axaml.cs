@@ -583,7 +583,7 @@ public sealed partial class FloatingToolbarWindow : Window
         if (EffectiveIsRadialMode())
         {
             var isDark = ActualThemeVariant == ThemeVariant.Dark;
-            var normalIcon = new SolidColorBrush(isDark ? Color.Parse("#FFF8FAFC") : Color.Parse("#FF0F172A"));
+            var normalIcon = new SolidColorBrush(isDark ? Color.Parse("#FFF3F3F3") : Color.Parse("#FF1C1C1C"));
             var activeSliceFill = CreateActivePizzaSliceBrush();
             foreach (var (toolId, slice, icon) in _radialSlotVisuals)
             {
@@ -2208,32 +2208,28 @@ public sealed partial class FloatingToolbarWindow : Window
             IsVisible = false
         };
 
-        // 圆盘基底填充与双层投影。
+        // 圆盘基底采用 Fluent 2 中性 Mica 灰阶（深色 #202020 / 浅色 #F3F3F3，零蓝偏与假高光）。
         var discBaseFill = isDark
-            ? new RadialGradientBrush
+            ? new LinearGradientBrush
             {
-                Center = new RelativePoint(0.32, 0.22, RelativeUnit.Relative),
-                GradientOrigin = new RelativePoint(0.28, 0.18, RelativeUnit.Relative),
-                RadiusX = new RelativeScalar(0.88, RelativeUnit.Relative),
-                RadiusY = new RelativeScalar(0.88, RelativeUnit.Relative),
+                StartPoint = new RelativePoint(0.5, 0.0, RelativeUnit.Relative),
+                EndPoint = new RelativePoint(0.5, 1.0, RelativeUnit.Relative),
                 GradientStops =
                 [
-                    new GradientStop(Color.Parse("#E4363C48"), 0.0),
-                    new GradientStop(Color.Parse("#EC242933"), 0.58),
-                    new GradientStop(Color.Parse("#F21A1E26"), 1.0)
+                    new GradientStop(Color.Parse("#F5242424"), 0.0),
+                    new GradientStop(Color.Parse("#F5202020"), 0.55),
+                    new GradientStop(Color.Parse("#F61C1C1C"), 1.0)
                 ]
             }
-            : new RadialGradientBrush
+            : new LinearGradientBrush
             {
-                Center = new RelativePoint(0.32, 0.22, RelativeUnit.Relative),
-                GradientOrigin = new RelativePoint(0.28, 0.18, RelativeUnit.Relative),
-                RadiusX = new RelativeScalar(0.88, RelativeUnit.Relative),
-                RadiusY = new RelativeScalar(0.88, RelativeUnit.Relative),
+                StartPoint = new RelativePoint(0.5, 0.0, RelativeUnit.Relative),
+                EndPoint = new RelativePoint(0.5, 1.0, RelativeUnit.Relative),
                 GradientStops =
                 [
-                    new GradientStop(Color.Parse("#E6CFD6E0"), 0.0),
-                    new GradientStop(Color.Parse("#ECBEC6D2"), 0.60),
-                    new GradientStop(Color.Parse("#F0AEB7C5"), 1.0)
+                    new GradientStop(Color.Parse("#F7F6F6F6"), 0.0),
+                    new GradientStop(Color.Parse("#F6F3F3F3"), 0.55),
+                    new GradientStop(Color.Parse("#F5ECECEC"), 1.0)
                 ]
             };
 
@@ -2241,11 +2237,11 @@ public sealed partial class FloatingToolbarWindow : Window
         {
             CornerRadius = new CornerRadius(outerDiscR),
             Background = discBaseFill,
-            BorderBrush = new SolidColorBrush(isDark ? Color.Parse("#4CFFFFFF") : Color.Parse("#66334155")),
-            BorderThickness = new Thickness(1.25),
+            BorderBrush = new SolidColorBrush(isDark ? Color.Parse("#22FFFFFF") : Color.Parse("#24000000")),
+            BorderThickness = new Thickness(1),
             BoxShadow = new BoxShadows(
-                new BoxShadow { OffsetX = 0, OffsetY = 14, Blur = 34, Spread = 0, Color = isDark ? Color.Parse("#76000000") : Color.Parse("#44000000") },
-                [new BoxShadow { OffsetX = 0, OffsetY = 2, Blur = 8, Spread = 0, Color = isDark ? Color.Parse("#48000000") : Color.Parse("#24000000") }])
+                new BoxShadow { OffsetX = 0, OffsetY = 12, Blur = 30, Spread = 0, Color = isDark ? Color.Parse("#66000000") : Color.Parse("#2A000000") },
+                [new BoxShadow { OffsetX = 0, OffsetY = 2, Blur = 6, Spread = 0, Color = isDark ? Color.Parse("#38000000") : Color.Parse("#14000000") }])
         };
         // 圆盘区域拦截指针输入，防止穿透到底层批注画布。
         discBorder.PointerPressed += (_, e) => e.Handled = true;
@@ -2253,31 +2249,12 @@ public sealed partial class FloatingToolbarWindow : Window
         discBorder.PointerReleased += (_, e) => e.Handled = true;
         _radialRingLayer.Children.Add(discBorder);
 
-        // 顶部柔和光泽渐变覆层。
-        var specularOverlay = new Border
-        {
-            CornerRadius = new CornerRadius(outerDiscR),
-            IsHitTestVisible = false,
-            Background = new LinearGradientBrush
-            {
-                StartPoint = new RelativePoint(0.15, 0.0, RelativeUnit.Relative),
-                EndPoint = new RelativePoint(0.75, 0.85, RelativeUnit.Relative),
-                GradientStops =
-                [
-                    new GradientStop(Color.Parse(isDark ? "#20FFFFFF" : "#44FFFFFF"), 0.0),
-                    new GradientStop(Color.Parse("#00FFFFFF"), 0.48),
-                    new GradientStop(Color.Parse(isDark ? "#12000000" : "#14000000"), 1.0)
-                ]
-            }
-        };
-        _radialRingLayer.Children.Add(specularOverlay);
-
         // 内描边与中心圆环线。
         _radialRingLayer.Children.Add(new Border
         {
-            Margin = new Thickness(1.2),
-            CornerRadius = new CornerRadius(outerDiscR - 1.2),
-            BorderBrush = new SolidColorBrush(isDark ? Color.Parse("#18FFFFFF") : Color.Parse("#36FFFFFF")),
+            Margin = new Thickness(1),
+            CornerRadius = new CornerRadius(outerDiscR - 1),
+            BorderBrush = new SolidColorBrush(isDark ? Color.Parse("#10FFFFFF") : Color.Parse("#99FFFFFF")),
             BorderThickness = new Thickness(1),
             IsHitTestVisible = false
         });
@@ -2287,7 +2264,7 @@ public sealed partial class FloatingToolbarWindow : Window
         {
             Width = innerHaloSize,
             Height = innerHaloSize,
-            Stroke = new SolidColorBrush(isDark ? Color.Parse("#26FFFFFF") : Color.Parse("#2E1E293B")),
+            Stroke = new SolidColorBrush(isDark ? Color.Parse("#18FFFFFF") : Color.Parse("#16000000")),
             StrokeThickness = 1,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
@@ -2302,9 +2279,9 @@ public sealed partial class FloatingToolbarWindow : Window
 
         var sliceInnerR = ballRadius + 8.0;
         var sliceOuterR = outerDiscR - 3.0;
-        var hoverSliceFill = new SolidColorBrush(isDark ? Color.Parse("#2AFFFFFF") : Color.Parse("#240F172A"));
+        var hoverSliceFill = new SolidColorBrush(isDark ? Color.Parse("#14FFFFFF") : Color.Parse("#0F000000"));
         var activeSliceFill = CreateActivePizzaSliceBrush();
-        var normalIconBrush = new SolidColorBrush(isDark ? Color.Parse("#FFF8FAFC") : Color.Parse("#FF0F172A"));
+        var normalIconBrush = new SolidColorBrush(isDark ? Color.Parse("#FFF3F3F3") : Color.Parse("#FF1C1C1C"));
 
         var stepDeg = 360.0 / slots.Count;
         for (var i = 0; i < slots.Count; i++)
@@ -2394,32 +2371,28 @@ public sealed partial class FloatingToolbarWindow : Window
         Canvas.SetTop(_radialRingLayer, cy - outerDiscR);
         RadialBallCanvas.Children.Add(_radialRingLayer);
 
-        // 中心悬浮圆球容器。
+        // 中心悬浮圆球容器：采用 Fluent 2 抬升卡片层（深色 #2C2C2C / 浅色 #FFFFFF）。
         var ballFill = isDark
-            ? new RadialGradientBrush
+            ? new LinearGradientBrush
             {
-                Center = new RelativePoint(0.32, 0.25, RelativeUnit.Relative),
-                GradientOrigin = new RelativePoint(0.28, 0.20, RelativeUnit.Relative),
-                RadiusX = new RelativeScalar(0.85, RelativeUnit.Relative),
-                RadiusY = new RelativeScalar(0.85, RelativeUnit.Relative),
+                StartPoint = new RelativePoint(0.5, 0.0, RelativeUnit.Relative),
+                EndPoint = new RelativePoint(0.5, 1.0, RelativeUnit.Relative),
                 GradientStops =
                 [
-                    new GradientStop(Color.Parse("#F5434B5D"), 0.0),
-                    new GradientStop(Color.Parse("#FA2A303E"), 0.65),
-                    new GradientStop(Color.Parse("#FC1E232E"), 1.0)
+                    new GradientStop(Color.Parse("#FA313131"), 0.0),
+                    new GradientStop(Color.Parse("#FA2C2C2C"), 0.65),
+                    new GradientStop(Color.Parse("#FC272727"), 1.0)
                 ]
             }
-            : new RadialGradientBrush
+            : new LinearGradientBrush
             {
-                Center = new RelativePoint(0.32, 0.25, RelativeUnit.Relative),
-                GradientOrigin = new RelativePoint(0.28, 0.20, RelativeUnit.Relative),
-                RadiusX = new RelativeScalar(0.85, RelativeUnit.Relative),
-                RadiusY = new RelativeScalar(0.85, RelativeUnit.Relative),
+                StartPoint = new RelativePoint(0.5, 0.0, RelativeUnit.Relative),
+                EndPoint = new RelativePoint(0.5, 1.0, RelativeUnit.Relative),
                 GradientStops =
                 [
-                    new GradientStop(Color.Parse("#F5E2E7F0"), 0.0),
-                    new GradientStop(Color.Parse("#F5CBD3DF"), 0.65),
-                    new GradientStop(Color.Parse("#F7B8C1D0"), 1.0)
+                    new GradientStop(Color.Parse("#FCFFFFFF"), 0.0),
+                    new GradientStop(Color.Parse("#FBFBFBFB"), 0.65),
+                    new GradientStop(Color.Parse("#FAF6F6F6"), 1.0)
                 ]
             };
 
@@ -2427,7 +2400,7 @@ public sealed partial class FloatingToolbarWindow : Window
         {
             Width = ballSize * 0.56,
             Height = ballSize * 0.56,
-            Foreground = isDark ? Brushes.White : new SolidColorBrush(Color.Parse("#FF0F172A")),
+            Foreground = new SolidColorBrush(isDark ? Color.Parse("#FFF3F3F3") : Color.Parse("#FF1C1C1C")),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
             Opacity = 1.0,
@@ -2440,7 +2413,7 @@ public sealed partial class FloatingToolbarWindow : Window
             Text = FluentIcons.DismissFilled,
             FontFamily = SuiteUiResources.FluentIconsFontFamily,
             FontSize = Math.Round(ballSize * 0.36),
-            Foreground = isDark ? Brushes.White : new SolidColorBrush(Color.Parse("#FF0F172A")),
+            Foreground = new SolidColorBrush(isDark ? Color.Parse("#FFF3F3F3") : Color.Parse("#FF1C1C1C")),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
             RenderTransformOrigin = new RelativePoint(0.5, 0.5, RelativeUnit.Relative),
@@ -2455,9 +2428,9 @@ public sealed partial class FloatingToolbarWindow : Window
         // 内描边装饰环。
         centerStack.Children.Add(new Border
         {
-            Margin = new Thickness(1.2),
-            CornerRadius = new CornerRadius(ballRadius),
-            BorderBrush = new SolidColorBrush(isDark ? Color.Parse("#36FFFFFF") : Color.Parse("#D0FFFFFF")),
+            Margin = new Thickness(1),
+            CornerRadius = new CornerRadius(ballRadius - 1),
+            BorderBrush = new SolidColorBrush(isDark ? Color.Parse("#18FFFFFF") : Color.Parse("#CCFFFFFF")),
             BorderThickness = new Thickness(1),
             IsHitTestVisible = false
         });
@@ -2469,11 +2442,11 @@ public sealed partial class FloatingToolbarWindow : Window
             Height = ballSize,
             CornerRadius = new CornerRadius(ballRadius),
             Background = ballFill,
-            BorderBrush = new SolidColorBrush(isDark ? Color.Parse("#54FFFFFF") : Color.Parse("#38000000")),
-            BorderThickness = new Thickness(1.3),
+            BorderBrush = new SolidColorBrush(isDark ? Color.Parse("#24FFFFFF") : Color.Parse("#22000000")),
+            BorderThickness = new Thickness(1),
             BoxShadow = new BoxShadows(
-                new BoxShadow { OffsetX = 0, OffsetY = 8, Blur = 22, Spread = 0, Color = isDark ? Color.Parse("#74000000") : Color.Parse("#38000000") },
-                [new BoxShadow { OffsetX = 0, OffsetY = 0, Blur = 10, Spread = 0, Color = Color.FromArgb(48, accentColor.R, accentColor.G, accentColor.B) }]),
+                new BoxShadow { OffsetX = 0, OffsetY = 6, Blur = 18, Spread = 0, Color = isDark ? Color.Parse("#5E000000") : Color.Parse("#24000000") },
+                [new BoxShadow { OffsetX = 0, OffsetY = 1, Blur = 4, Spread = 0, Color = isDark ? Color.Parse("#36000000") : Color.Parse("#12000000") }]),
             RenderTransformOrigin = new RelativePoint(0.5, 0.5, RelativeUnit.Relative),
             RenderTransform = _radialCenterScale,
             Cursor = new Cursor(StandardCursorType.Hand),
@@ -2490,7 +2463,7 @@ public sealed partial class FloatingToolbarWindow : Window
         {
             Width = 8,
             Height = 8,
-            Stroke = new SolidColorBrush(isDark ? Color.Parse("#FF1A1F28") : Colors.White),
+            Stroke = new SolidColorBrush(isDark ? Color.Parse("#FF202020") : Colors.White),
             StrokeThickness = 1.4,
             IsHitTestVisible = false
         };
@@ -2900,20 +2873,7 @@ public sealed partial class FloatingToolbarWindow : Window
     private IBrush CreateActivePizzaSliceBrush()
     {
         var accent = ResolveAccentColor();
-        var lighter = Color.FromArgb(238, (byte)Math.Min(255, accent.R + 24), (byte)Math.Min(255, accent.G + 24), (byte)Math.Min(255, accent.B + 24));
-        var richer = Color.FromArgb(245, accent.R, accent.G, accent.B);
-        return new RadialGradientBrush
-        {
-            Center = new RelativePoint(0.5, 0.5, RelativeUnit.Relative),
-            GradientOrigin = new RelativePoint(0.5, 0.5, RelativeUnit.Relative),
-            RadiusX = new RelativeScalar(0.8, RelativeUnit.Relative),
-            RadiusY = new RelativeScalar(0.8, RelativeUnit.Relative),
-            GradientStops =
-            [
-                new GradientStop(lighter, 0.0),
-                new GradientStop(richer, 1.0)
-            ]
-        };
+        return new SolidColorBrush(Color.FromArgb(242, accent.R, accent.G, accent.B));
     }
 
     private static PathGeometry BuildPizzaSliceGeometry(

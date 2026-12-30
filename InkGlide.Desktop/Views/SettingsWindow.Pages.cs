@@ -978,166 +978,120 @@ public sealed partial class SettingsWindow
         var s = CurrentSettings;
         if (subTab == 0)
         {
-            host.Children.Add(CreateSectionHeader("默认班级名册", "每行一位同学姓名，保存后自动与课表端同步", isFirst: true));
+            var store = App.CurrentApp.FRandomStore;
+            var activeRoster = store.GetActiveRoster();
+            var activeCount = activeRoster.Students.Count(st => st.IsActive);
+            var drawnSet = activeRoster.DrawnStudentKeys.ToHashSet(StringComparer.Ordinal);
+            var remainCount = activeRoster.Students.Count(st => st.IsActive && !drawnSet.Contains(InkGlide.FRandom.Models.ClassRoster.GetStudentKey(st)));
 
-            var rosterText = App.CurrentApp.SettingsService.ReadDefaultRosterTextAsync().GetAwaiter().GetResult();
-            var rosterBox = new TextBox
+            host.Children.Add(CreateSectionHeader("FRandom 独立设置中心", "班级名册、抽奖奖池、公平策略、舞台排版、语音文案与透明校验已迁入 FRandom 专属设置窗口", isFirst: true));
+
+            var openFRandomSettingsBtn = new Button
             {
-                AcceptsReturn = true,
-                Height = 136,
-                Text = rosterText,
-                PlaceholderText = "每行输入一位同学姓名，例如：\n张明\n李华\n王芳"
+                Content = "打开 FRandom 设置中心",
+                Classes = { "accent" },
+                Padding = new Thickness(14, 7),
+                CornerRadius = new CornerRadius(6)
             };
-            var saveRosterBtn = new Button { Content = "保存默认名册", Classes = { "accent" }, Padding = new Thickness(14, 6), CornerRadius = new CornerRadius(6) };
-            var statusLbl = new TextBlock
+            openFRandomSettingsBtn.Click += (_, _) => App.CurrentApp.ShowFRandomSettingsWindow("basic");
+
+            var openFRandomMainBtn = new Button
             {
-                FontSize = 12,
-                Foreground = ResolveBrush("TextFillColorSecondaryBrush", "#FF6B7280"),
-                VerticalAlignment = VerticalAlignment.Center
+                Content = "打开课堂点名",
+                Padding = new Thickness(12, 7),
+                CornerRadius = new CornerRadius(6)
             };
-            saveRosterBtn.Click += async (_, _) =>
+            openFRandomMainBtn.Click += (_, _) => App.CurrentApp.ShowFRandomWindow("rollcall");
+
+            var openRostersBtn = new Button
             {
-                var normalized = LegacyRosterMigrationScanner.NormalizeRosterLines(rosterBox.Text ?? string.Empty);
-                rosterBox.Text = normalized;
-                await App.CurrentApp.SettingsService.SaveDefaultRosterTextAsync(normalized);
-                var count = string.IsNullOrWhiteSpace(normalized) ? 0 : normalized.Split('\n').Length;
-                statusLbl.Text = $"已保存 {count} 位同学到默认班级名册。";
+                Content = "管理班级名册",
+                Padding = new Thickness(12, 6),
+                CornerRadius = new CornerRadius(6)
             };
+            openRostersBtn.Click += (_, _) => App.CurrentApp.ShowFRandomSettingsWindow("rosters");
+
+            var openPoolsBtn = new Button
+            {
+                Content = "抽奖奖池",
+                Padding = new Thickness(12, 6),
+                CornerRadius = new CornerRadius(6)
+            };
+            openPoolsBtn.Click += (_, _) => App.CurrentApp.ShowFRandomSettingsWindow("pools");
+
+            var openVerifyBtn = new Button
+            {
+                Content = "抽取验证",
+                Padding = new Thickness(12, 6),
+                CornerRadius = new CornerRadius(6)
+            };
+            openVerifyBtn.Click += (_, _) => App.CurrentApp.ShowFRandomSettingsWindow("verification");
 
             host.Children.Add(new Border
             {
                 Classes = { "settings-card" },
                 Child = new StackPanel
                 {
-                    Spacing = 10,
+                    Spacing = 12,
                     Children =
                     {
-                        rosterBox,
-                        new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { saveRosterBtn, statusLbl } }
+                        new Grid
+                        {
+                            ColumnDefinitions = ColumnDefinitions.Parse("*,Auto"),
+                            Children =
+                            {
+                                new StackPanel
+                                {
+                                    Spacing = 3,
+                                    Children =
+                                    {
+                                        new TextBlock { Text = $"当前名册：{activeRoster.Name}", FontSize = 14.5, FontWeight = FontWeight.SemiBold },
+                                        new TextBlock
+                                        {
+                                            Text = $"共 {store.Rosters.Count} 份名册 · 在册 {activeCount} 人 · 本轮剩余 {remainCount} 人 · 累计历史 {store.History.Count} 条",
+                                            FontSize = 12,
+                                            Foreground = ResolveBrush("TextFillColorSecondaryBrush", "#FF6B7280")
+                                        }
+                                    }
+                                },
+                                SetCol(new StackPanel
+                                {
+                                    Orientation = Orientation.Horizontal,
+                                    Spacing = 8,
+                                    VerticalAlignment = VerticalAlignment.Center,
+                                    Children = { openFRandomMainBtn, openFRandomSettingsBtn }
+                                }, 1)
+                            }
+                        },
+                        new WrapPanel
+                        {
+                            Orientation = Orientation.Horizontal,
+                            Children =
+                            {
+                                new Border { Margin = new Thickness(0, 0, 8, 0), Child = openRostersBtn },
+                                new Border { Margin = new Thickness(0, 0, 8, 0), Child = openPoolsBtn },
+                                openVerifyBtn
+                            }
+                        }
                     }
                 }
             });
 
-            host.Children.Add(CreateToggleCard("按当前上课学科自动切换名册",
-                "联机时根据课表当前学科自动切换对应班级或分组名册。",
-                s.FRandomFollowHostSubject, v => SaveSetting("frandom.linkage.followHostSubject", m => m.FRandomFollowHostSubject = v)));
+            host.Children.Add(CreateSectionHeader("桌面快捷入口"));
 
-            host.Children.Add(CreateToggleCard("在点名结果中展示学生头像",
-                "配合批量导入的学生头像目录，抽中时显示圆形头像。",
-                s.FRandomBatchAvatarEnabled, v => SaveSetting("frandom.batchAvatarEnabled", m => m.FRandomBatchAvatarEnabled = v)));
+            host.Children.Add(CreateToggleCard("批注栏长按点名图标弹出滑轨闪抽",
+                "长按主栏「点名」按钮，滑动选择 1–6 人松手即刻抽选。",
+                s.FRandomLongPressSlideQuickPick, v => SaveSetting("frandom.longPressSlideQuickPick", m => m.FRandomLongPressSlideQuickPick = v)));
 
-            host.Children.Add(CreateSectionHeader("公平抽选与课间策略"));
+            host.Children.Add(CreateToggleCard("显示独立迷你点名悬浮窗",
+                "默认关闭以保持桌面清爽；纯点名场景可按需开启。",
+                s.FRandomStandaloneFloatWindow, v => SaveSetting("frandom.standaloneFloatWindow", m => m.FRandomStandaloneFloatWindow = v)));
 
-            host.Children.Add(CreateSelectCard("抽选公平策略",
-                "默认采用保底全覆盖加权，既保持随机悬念又避免个别同学反复被点。",
-                [
-                    (nameof(FRandomAlgorithm.FairWeighted), "公平加权（保底轮换，推荐）"),
-                    (nameof(FRandomAlgorithm.PureCsprng), "纯真随机"),
-                    (nameof(FRandomAlgorithm.VerifiableChaCha20), "可验证公开透明随机")
-                ],
-                s.FRandomAlgorithm.ToString(),
-                val => SaveSetting("frandom.randomAlgorithm", m => m.FRandomAlgorithm = Enum.Parse<FRandomAlgorithm>(val))));
-
-            host.Children.Add(CreateToggleCard("首轮全班保底覆盖",
-                "优先确保全班每位同学都被抽到一次后再进入下一轮。",
-                s.FRandomFirstRoundFullCover, v => SaveSetting("frandom.fairness.firstRoundFullCover", m => m.FRandomFirstRoundFullCover = v)));
-
-            host.Children.Add(CreateSliderCard("抽中次数最大领先差额",
-                "某位同学被抽次数超出全班最低次数该数值后，将自动降低再次抽中概率。",
-                1, 5, 1, s.FRandomMaxLeadTiers, "0 次",
-                v => SaveSetting("frandom.fairness.maxLeadTiers", m => m.FRandomMaxLeadTiers = (int)Math.Round(v))));
-
-            host.Children.Add(CreateSliderCard("防连续重复冷却轮数",
-                "刚被抽中的同学在接下来的冷却轮次内大幅降低再中概率。",
-                0, 5, 1, s.FRandomCooldownRounds, "0 轮",
-                v => SaveSetting("frandom.fairness.cooldownRounds", m => m.FRandomCooldownRounds = (int)Math.Round(v))));
-
-            host.Children.Add(CreateSelectCard("不重复抽选周期",
-                "决定已抽中同学何时重新放回待抽名单。",
-                [
-                    (nameof(FRandomRepeatPolicy.NoRepeatUntilExhausted), "全员抽完一轮后自动重置（默认）"),
-                    (nameof(FRandomRepeatPolicy.NoRepeatSession), "本次打开期间不重复"),
-                    (nameof(FRandomRepeatPolicy.NoRepeatPersistent), "跨课持续不重复直至手动重置"),
-                    (nameof(FRandomRepeatPolicy.AllowRepeat), "每次完全放回，允许重复")
-                ],
-                s.FRandomRepeatPolicy.ToString(),
-                val => SaveSetting("frandom.repeatPolicy", m => m.FRandomRepeatPolicy = Enum.Parse<FRandomRepeatPolicy>(val))));
-
-            host.Children.Add(CreateSelectCard("课间休息时的点名限制",
-                "防止下课期间学生随意点击大屏刷抽人记录。",
-                [
-                    (nameof(BreakDrawPolicy.Allow), "允许课间正常使用"),
-                    (nameof(BreakDrawPolicy.BlockWithToast), "课间禁用并温和提示"),
-                    (nameof(BreakDrawPolicy.RequireAuth), "课间需要教师验证")
-                ],
-                s.FRandomDrawPolicyInBreak.ToString(),
-                val => SaveSetting("frandom.linkage.drawPolicyInBreak", m => m.FRandomDrawPolicyInBreak = Enum.Parse<BreakDrawPolicy>(val))));
+            host.Children.Add(CreateToggleCard("简洁模式",
+                "在 FRandom 点名窗口侧栏中仅保留点名、历史记录与设置入口。",
+                s.FRandomSimpleModeEnabled, v => SaveSetting("frandom.simpleModeEnabled", m => m.FRandomSimpleModeEnabled = v)));
         }
-        else if (subTab == 1)
-        {
-            host.Children.Add(CreateSectionHeader("抽选结果展示", isFirst: true));
-
-            host.Children.Add(CreateSelectCard("结果呈现方式",
-                "可在轻量悬浮卡片与全屏大字滚动揭晓之间自由选择。",
-                [
-                    (nameof(FRandomResultDisplayMode.FloatingCard), "轻量悬浮结果卡片（默认）"),
-                    (nameof(FRandomResultDisplayMode.FullscreenText), "全屏大字滚动揭晓"),
-                    (nameof(FRandomResultDisplayMode.FullscreenGrid), "全屏多人卡片高亮"),
-                    (nameof(FRandomResultDisplayMode.InlineOnly), "仅在点名窗口内显示")
-                ],
-                s.FRandomResultDisplayMode.ToString(),
-                val => SaveSetting("frandom.result.displayMode", m => m.FRandomResultDisplayMode = Enum.Parse<FRandomResultDisplayMode>(val))));
-
-            host.Children.Add(CreateSelectCard("悬浮结果卡片停靠位置",
-                "自动避让顶部课表岛条，不遮挡关键课程信息。",
-                [
-                    (nameof(ScreenNineGridPosition.TopCenter), "顶部居中（默认）"),
-                    (nameof(ScreenNineGridPosition.TopLeft), "屏幕左上角"),
-                    (nameof(ScreenNineGridPosition.TopRight), "屏幕右上角"),
-                    (nameof(ScreenNineGridPosition.MiddleCenter), "屏幕正中"),
-                    (nameof(ScreenNineGridPosition.BottomCenter), "底部居中")
-                ],
-                s.FRandomResultCardPosition.ToString(),
-                val => SaveSetting("frandom.result.cardPosition", m => m.FRandomResultCardPosition = Enum.Parse<ScreenNineGridPosition>(val))));
-
-            host.Children.Add(CreateSliderCard("悬浮卡片自动关闭时间",
-                "设为 0 秒时保持显示直至手动点击关闭。",
-                0, 30, 1, s.FRandomResultAutoCloseSec, "0 秒",
-                v => SaveSetting("frandom.result.autoCloseSec", m => m.FRandomResultAutoCloseSec = (int)Math.Round(v))));
-
-            host.Children.Add(CreateSliderCard("全屏滚动揭晓时长",
-                "控制全屏点名/抽奖滚动减速直至定格的悬念时长。",
-                500, 5000, 100, s.FRandomResultFullscreenRollMs, "0 毫秒",
-                v => SaveSetting("frandom.result.fullscreenRollMs", m => m.FRandomResultFullscreenRollMs = (int)Math.Round(v))));
-
-            host.Children.Add(CreateToggleCard("同步在 ClassFabric 顶部岛条提醒",
-                "抽中结果同时推送至课表顶部岛条展示。",
-                s.FRandomResultPushToHostIsland, v => SaveSetting("frandom.result.pushToHostIsland", m => m.FRandomResultPushToHostIsland = v)));
-
-            host.Children.Add(CreateSectionHeader("语音播报与音效"));
-
-            host.Children.Add(CreateToggleCard("开启抽中结果语音播报",
-                "朗读抽中同学姓名，可搭配趣味播报文案。",
-                s.FRandomVoiceEnabled, v => SaveSetting("frandom.voice.enabled", m => m.FRandomVoiceEnabled = v)));
-
-            host.Children.Add(CreateToggleCard("联机时优先复用 ClassFabric 语音引擎",
-                "与课表提醒保持一致的音色与音量，离线自动回退系统语音。",
-                s.FRandomVoicePreferHostSpeech, v => SaveSetting("frandom.voice.preferHostSpeech", m => m.FRandomVoicePreferHostSpeech = v)));
-
-            host.Children.Add(CreateSliderCard("本地语音朗读语速",
-                "使用系统离线语音时的播报速度。",
-                0.5, 2.0, 0.1, s.FRandomVoiceLocalVoiceRate, "0.0×",
-                v => SaveSetting("frandom.voice.localVoiceRate", m => m.FRandomVoiceLocalVoiceRate = v)));
-
-            host.Children.Add(CreateToggleCard("启用自定义趣味播报文案库",
-                "在点名窗口的「文案与编排」页自由编辑播报模板。",
-                s.FRandomVoiceTextLibraryEnabled, v => SaveSetting("frandom.voice.textLibraryEnabled", m => m.FRandomVoiceTextLibraryEnabled = v)));
-
-            host.Children.Add(CreateToggleCard("播放揭晓提示音效",
-                "烘托课堂抢答与抽奖氛围（默认关闭）。",
-                s.FRandomAudioBgmEnabled, v => SaveSetting("frandom.audio.bgmEnabled", m => m.FRandomAudioBgmEnabled = v)));
-        }
-        else if (subTab == 2)
+        else
         {
             host.Children.Add(CreateSectionHeader("课堂计时器与校时时钟", isFirst: true));
 
@@ -1157,51 +1111,6 @@ public sealed partial class SettingsWindow
             host.Children.Add(CreateToggleCard("秒表显示毫秒读数",
                 "适合课堂实验或竞速活动精确计时。",
                 s.FRandomTimerStopwatchShowMs, v => SaveSetting("frandom.timer.stopwatchShowMs", m => m.FRandomTimerStopwatchShowMs = v)));
-
-            host.Children.Add(CreateSectionHeader("快捷闪抽与界面模式"));
-
-            host.Children.Add(CreateToggleCard("批注栏长按点名图标弹出滑轨闪抽",
-                "长按主栏「点名」按钮，滑动选择 1–6 人松手即刻抽选。",
-                s.FRandomLongPressSlideQuickPick, v => SaveSetting("frandom.longPressSlideQuickPick", m => m.FRandomLongPressSlideQuickPick = v)));
-
-            host.Children.Add(CreateSliderCard("闪抽防误触连点间隔",
-                "避免大屏手抖双击连续触发两次闪抽。",
-                0, 3000, 100, s.FRandomQuickPickDebounceMs, "0 毫秒",
-                v => SaveSetting("frandom.quickPickDebounceMs", m => m.FRandomQuickPickDebounceMs = (int)Math.Round(v))));
-
-            host.Children.Add(CreateToggleCard("精简界面模式",
-                "在点名窗口中隐藏进阶选项，仅保留点名、闪抽、抽奖与计时器大按钮。",
-                s.FRandomSimpleModeEnabled, v => SaveSetting("frandom.simpleModeEnabled", m => m.FRandomSimpleModeEnabled = v)));
-
-            host.Children.Add(CreateToggleCard("显示独立迷你点名悬浮窗",
-                "默认关闭以保持桌面清爽；纯点名场景可按需开启。",
-                s.FRandomStandaloneFloatWindow, v => SaveSetting("frandom.standaloneFloatWindow", m => m.FRandomStandaloneFloatWindow = v)));
-        }
-        else
-        {
-            host.Children.Add(CreateSectionHeader("历史留存与透明校验", isFirst: true));
-
-            host.Children.Add(CreateSliderCard("历史记录保留天数",
-                "超过保留天数的抽选记录将自动滚动清理。",
-                30, 3650, 30, s.FRandomHistoryRetentionDays, "0 天",
-                v => SaveSetting("frandom.history.retentionDays", m => m.FRandomHistoryRetentionDays = (int)Math.Round(v))));
-
-            host.Children.Add(CreateToggleCard("留存可复核的公平校验凭证",
-                "使用可验证随机算法时记录确定性校验包，随时支持独立重演核对。",
-                s.FRandomProofPlaybackEnabled, v => SaveSetting("frandom.verification.proofPlayback", m => m.FRandomProofPlaybackEnabled = v)));
-
-            host.Children.Add(CreateSectionHeader("公开课演示编排", "默认彻底关闭，仅在公开课演练等特殊场合按需使用"));
-
-            host.Children.Add(CreateToggleCard("启用本地演示编排规则",
-                "启用期间将明确标注为演示批次，绝不会生成虚假的公平校验凭证。",
-                s.FRandomOrchestrationEnabled, v => SaveSetting("frandom.orchestration.enabled", m => m.FRandomOrchestrationEnabled = v, rebuildPage: true)));
-
-            if (s.FRandomOrchestrationEnabled)
-            {
-                host.Children.Add(CreateToggleCard("按课表学科自动切换编排方案",
-                    "依据当前上课学科自动匹配对应演示方案。",
-                    s.FRandomOrchestrationFollowHostCourse, v => SaveSetting("frandom.orchestration.followHostCourse", m => m.FRandomOrchestrationFollowHostCourse = v)));
-            }
         }
     }
 
@@ -1626,7 +1535,7 @@ public sealed partial class SettingsWindow
                             VerticalAlignment = VerticalAlignment.Center,
                             Child = new TextBlock
                             {
-                                Text = $"v{InkGlideCapabilitiesCatalog.AppVersion}",
+                                Text = InkGlideBuildInfo.DisplayVersion,
                                 FontSize = 11.5,
                                 FontWeight = FontWeight.SemiBold,
                                 Foreground = Brushes.White

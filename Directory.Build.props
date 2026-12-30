@@ -1,5 +1,7 @@
 <Project>
+  <Import Project="$(MSBuildThisFileDirectory)BuildNumber.props" Condition="Exists('$(MSBuildThisFileDirectory)BuildNumber.props')" />
   <PropertyGroup>
+    <InkGlideBuildNumber Condition="'$(InkGlideBuildNumber)' == ''">67</InkGlideBuildNumber>
     <Company>Ansoukin</Company>
     <Product>InkGlide</Product>
     <Authors>Ansoukin</Authors>

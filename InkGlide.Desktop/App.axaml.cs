@@ -74,10 +74,16 @@ public sealed partial class App : Application
     private SettingsWindow? _settingsWindow;
     private FirstRunOobeWindow? _oobeWindow;
     private FRandomMainWindow? _frandomMainWindow;
+    private FRandomSettingsWindow? _frandomSettingsWindow;
     private FRandomResultOverlayWindow? _frandomResultOverlay;
     private FRandomMiniFloatWindow? _frandomMiniFloat;
+    private DevBuildWatermarkWindow? _devWatermarkWindow;
+    private CrashWindow? _activeCrashWindow;
+    private UiHangWatchdogService? _hangWatchdog;
     private TrayIcon? _trayIcon;
     private bool _preserveRecoveryOnExit;
+    private bool _isStartupCompleted;
+    private ILogger<App>? _appLogger;
 
     public override void Initialize()
     {
@@ -87,6 +93,35 @@ public sealed partial class App : Application
 
     public override void OnFrameworkInitializationCompleted()
     {
+        if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime crashDesktop &&
+            Program.InitialLaunchOptions.Target == InkGlideLaunchTarget.CrashReport)
+        {
+            crashDesktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
+            var reportText = "未能读取无响应诊断报告。";
+            var reportPath = Program.InitialLaunchOptions.CrashReportPath;
+            if (!string.IsNullOrWhiteSpace(reportPath) && File.Exists(reportPath))
+            {
+                try
+                {
+                    reportText = File.ReadAllText(reportPath);
+                }
+                catch
+                {
+                    // 读取失败时保留兜底文本。
+                }
+            }
+
+            crashDesktop.MainWindow = new CrashWindow(
+                reportText,
+                allowIgnore: true,
+                isCritical: false,
+                hungProcessId: Program.InitialLaunchOptions.HungProcessId);
+            base.OnFrameworkInitializationCompleted();
+            return;
+        }
+
+        Dispatcher.UIThread.UnhandledException += OnDispatcherUnhandledException;
+
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             _desktop = desktop;
@@ -103,9 +138,81 @@ public sealed partial class App : Application
             }
 
             HandleLaunchOptions(Program.InitialLaunchOptions, isInitialStartup: true);
+            EnsureDevBuildWatermark();
+            _isStartupCompleted = true;
+            _hangWatchdog = new UiHangWatchdogService();
+            _hangWatchdog.Start();
+            _appLogger?.LogInformation("InkGlide {Version} 初始化完成，已就绪。", InkGlideBuildInfo.DisplayVersion);
         }
 
         base.OnFrameworkInitializationCompleted();
+    }
+
+    private void OnDispatcherUnhandledException(object? sender, DispatcherUnhandledExceptionEventArgs e)
+    {
+        e.Handled = true;
+        var logPath = Program.TryWriteFatalCrashLog(e.Exception, "Dispatcher.UIThread.UnhandledException");
+        _appLogger?.LogCritical(e.Exception, "UI 线程捕获未处理异常。");
+        ProcessUnhandledException(e.Exception, "UI 线程未处理异常", isCritical: false, existingLogPath: logPath);
+    }
+
+    public void ProcessUnhandledException(
+        Exception exception,
+        string sourceLabel,
+        bool isCritical = false,
+        string? existingLogPath = null)
+    {
+        var logPath = existingLogPath ?? Program.TryWriteFatalCrashLog(exception, sourceLabel);
+        DebugConsoleService.WriteLog(LogLevel.Critical, sourceLabel, exception.Message, exception);
+
+        void ShowCrashDialog()
+        {
+            if (_activeCrashWindow is { IsVisible: true })
+            {
+                _activeCrashWindow.Activate();
+                return;
+            }
+
+            try
+            {
+                var report = CrashWindow.BuildDiagnosticReport(exception, sourceLabel, logPath);
+                var win = new CrashWindow(report, allowIgnore: _isStartupCompleted && !isCritical, isCritical: isCritical);
+                _activeCrashWindow = win;
+                win.Closed += (_, _) =>
+                {
+                    if (ReferenceEquals(_activeCrashWindow, win))
+                    {
+                        _activeCrashWindow = null;
+                    }
+                };
+                win.Show();
+                win.Activate();
+            }
+            catch
+            {
+                Win32DebugConsoleHelper.ShowNativeFatalMessageBox(
+                    $"InkGlide {InkGlideBuildInfo.DisplayVersion} 发生错误",
+                    $"异常来源：{sourceLabel}\n错误信息：{exception.Message}\n\n日志文件：{logPath ?? "(写入失败)"}");
+            }
+        }
+
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            ShowCrashDialog();
+        }
+        else
+        {
+            try
+            {
+                Dispatcher.UIThread.Post(ShowCrashDialog);
+            }
+            catch
+            {
+                Win32DebugConsoleHelper.ShowNativeFatalMessageBox(
+                    $"InkGlide {InkGlideBuildInfo.DisplayVersion} 发生严重错误",
+                    $"异常来源：{sourceLabel}\n错误信息：{exception.Message}\n\n日志文件：{logPath ?? "(写入失败)"}");
+            }
+        }
     }
 
     private void InitializeRuntimeServices()
@@ -125,7 +232,11 @@ public sealed partial class App : Application
             builder.AddProvider(new InkGlideFileLoggerProvider(
                 Paths.LogsDirectory,
                 () => SettingsService.Current.LogsMinLevel));
+            builder.AddProvider(new InkGlideConsoleLoggerProvider(
+                () => SettingsService.Current.LogsMinLevel));
         });
+        _appLogger = LoggerFactory.CreateLogger<App>();
+        _appLogger.LogInformation("数据目录：{DataDir} | 日志目录：{LogsDir}", Paths.DataDirectory, Paths.LogsDirectory);
 
         DiagnosticsService = new InkGlideDiagnosticsService(Paths);
         DiagnosticsService.PruneExpiredLogs(SettingsService.Current.LogsRetentionDays);
@@ -167,7 +278,9 @@ public sealed partial class App : Application
             getFRandomMainWindow: () => _frandomMainWindow,
             getFRandomMiniFloat: () => _frandomMiniFloat,
             getFRandomResultOverlay: () => _frandomResultOverlay,
-            getNotificationToastHwnd: () => Notifications.ActiveToastHwnd);
+            getNotificationToastHwnd: () => Notifications.ActiveToastHwnd,
+            getDevWatermarkWindow: () => _devWatermarkWindow,
+            getFRandomSettingsWindow: () => _frandomSettingsWindow);
 
         FRandomStore = new FRandomStoreService(Paths, SettingsService);
         FRandomStore.LoadAllAsync().GetAwaiter().GetResult();
@@ -359,6 +472,7 @@ public sealed partial class App : Application
             IsPointInsideVisibleWindow(_frandomMiniFloat, xPx, yPx) ||
             IsPointInsideVisibleWindow(_frandomResultOverlay, xPx, yPx) ||
             IsPointInsideVisibleWindow(_frandomMainWindow, xPx, yPx) ||
+            IsPointInsideVisibleWindow(_frandomSettingsWindow, xPx, yPx) ||
             IsPointInsideVisibleWindow(_settingsWindow, xPx, yPx))
         {
             return true;
@@ -528,7 +642,7 @@ public sealed partial class App : Application
         Window?[] candidates =
         [
             _annotationWindow, _toolbarWindow, _whiteboardWindow,
-            _pptControlsWindow, _pptResumeDialog, _frandomMainWindow, _frandomResultOverlay, _frandomMiniFloat
+            _pptControlsWindow, _pptResumeDialog, _frandomMainWindow, _frandomSettingsWindow, _frandomResultOverlay, _frandomMiniFloat, _devWatermarkWindow
         ];
         foreach (var w in candidates)
         {
@@ -795,6 +909,32 @@ public sealed partial class App : Application
         });
     }
 
+    private void EnsureDevBuildWatermark()
+    {
+        if (!InkGlideBuildInfo.IsDebugBuild)
+        {
+            return;
+        }
+
+        if (_devWatermarkWindow is null)
+        {
+            var win = new DevBuildWatermarkWindow();
+            win.Closed += (_, _) =>
+            {
+                if (ReferenceEquals(_devWatermarkWindow, win))
+                {
+                    _devWatermarkWindow = null;
+                }
+            };
+            _devWatermarkWindow = win;
+        }
+
+        if (!_devWatermarkWindow.IsVisible)
+        {
+            _devWatermarkWindow.Show();
+        }
+    }
+
     private PptControlsOverlayWindow CreatePptControlsOverlay()
     {
         var win = new PptControlsOverlayWindow();
@@ -1004,12 +1144,37 @@ public sealed partial class App : Application
         _frandomMainWindow.ShowZeroFlash(tabId);
     }
 
-    public void PresentFRandomResult(DrawHistoryEntry entry, string announcement, IReadOnlyList<string>? rollPool = null)
+    public void ShowFRandomSettingsWindow(string? initialPageId = null)
+    {
+        var elevateAboveWhiteboard = _whiteboardWindow is { IsVisible: true };
+        if (_frandomSettingsWindow is not null)
+        {
+            if (!string.IsNullOrWhiteSpace(initialPageId))
+            {
+                _frandomSettingsWindow.NavigateToPage(initialPageId);
+            }
+
+            _frandomSettingsWindow.PresentWithContextZOrder(elevateAboveWhiteboard);
+            return;
+        }
+
+        _frandomSettingsWindow = new FRandomSettingsWindow(initialPageId);
+        _frandomSettingsWindow.Closed += (_, _) => _frandomSettingsWindow = null;
+        _frandomSettingsWindow.PresentWithContextZOrder(elevateAboveWhiteboard);
+    }
+
+    public void PresentFRandomResult(
+        DrawHistoryEntry entry,
+        string announcement,
+        IReadOnlyList<string>? rollPool = null,
+        int? remainingCount = null,
+        int? totalCount = null,
+        bool forcePreview = false)
     {
         Dispatcher.UIThread.Post(() =>
         {
             _frandomResultOverlay ??= new FRandomResultOverlayWindow();
-            _frandomResultOverlay.PresentResult(entry, announcement, rollPool);
+            _frandomResultOverlay.PresentResult(entry, announcement, rollPool, remainingCount, totalCount, forcePreview);
         });
     }
 
@@ -1020,11 +1185,12 @@ public sealed partial class App : Application
             Math.Clamp(count, 1, 30));
         if (outcome.Succeeded && outcome.Entry is not null)
         {
-            var poolNames = FRandomStore.GetActiveRoster().Students
-                .Where(s => s.IsActive)
-                .Select(s => s.Name)
-                .ToArray();
-            PresentFRandomResult(outcome.Entry, outcome.AnnouncementText ?? string.Empty, poolNames);
+            var roster = FRandomStore.GetActiveRoster();
+            var activeStudents = roster.Students.Where(s => s.IsActive).ToList();
+            var poolNames = activeStudents.Select(s => s.Name).ToArray();
+            var drawnKeys = roster.DrawnStudentKeys.ToHashSet(StringComparer.Ordinal);
+            var remaining = activeStudents.Count(s => !drawnKeys.Contains(ClassRoster.GetStudentKey(s)));
+            PresentFRandomResult(outcome.Entry, outcome.AnnouncementText ?? string.Empty, poolNames, remaining, activeStudents.Count);
         }
         else if (!string.IsNullOrWhiteSpace(outcome.StatusMessage))
         {
@@ -1035,7 +1201,7 @@ public sealed partial class App : Application
     public void ShowSettingsWindow(string? initialPageId = null)
     {
         var elevateAboveWhiteboard = _whiteboardWindow is { IsVisible: true };
-        if (_settingsWindow is { IsVisible: true })
+        if (_settingsWindow is not null)
         {
             if (!string.IsNullOrWhiteSpace(initialPageId))
             {
@@ -1167,6 +1333,11 @@ public sealed partial class App : Application
         if (changedKeys.Contains(InkGlideSettingsService.DefaultRosterSettingKey))
         {
             _ = FRandomStore.SyncDefaultRosterFromPlainTextAsync();
+        }
+
+        if (changedKeys.Count > 0)
+        {
+            DebugConsoleService.WriteLog(LogLevel.Information, "Settings", $"配置已保存：{string.Join(", ", changedKeys)}");
         }
 
         if (changedKeys.Contains("linkage.fabricBusEnabled"))
@@ -1457,6 +1628,7 @@ public sealed partial class App : Application
         var classroomMenu = new NativeMenu();
         classroomMenu.Items.Add(CreateTrayItem("课堂点名", FluentIcons.PeopleRegular, () => ShowFRandomWindow("rollcall")));
         classroomMenu.Items.Add(CreateTrayItem("单次闪抽", FluentIcons.SparkleRegular, () => _ = TriggerQuickPickAsync(1)));
+        classroomMenu.Items.Add(CreateTrayItem("FRandom 设置", FluentIcons.OptionsRegular, () => ShowFRandomSettingsWindow("basic")));
         classroomMenu.Items.Add(CreateTrayItem("课堂计时器", FluentIcons.TimerRegular, () => ShowFRandomWindow("timer")));
         classroomMenu.Items.Add(new NativeMenuItemSeparator());
         classroomMenu.Items.Add(CreateTrayItem("区域 / 全屏截屏", FluentIcons.ScreenshotRegular, () => StartScreenCapture()));
@@ -1501,7 +1673,11 @@ public sealed partial class App : Application
             Menu = menu,
             IsVisible = SettingsService.Current.ShowTrayIcon
         };
-        _trayIcon.Clicked += (_, _) => ShowSettingsWindow();
+        _trayIcon.Clicked += (_, _) =>
+        {
+            DebugConsoleService.WriteLog(LogLevel.Information, "Tray", "点击托盘图标：打开 InkGlide 设置");
+            ShowSettingsWindow();
+        };
 
         var icons = new TrayIcons { _trayIcon };
         TrayIcon.SetIcons(this, icons);
@@ -1579,12 +1755,18 @@ public sealed partial class App : Application
     {
         var item = new NativeMenuItem(header);
         TrayMenuGlyphAssist.SetGlyph(item, glyph);
-        item.Click += (_, _) => onClick();
+        item.Click += (_, _) =>
+        {
+            DebugConsoleService.WriteLog(LogLevel.Information, "Tray", $"点击托盘菜单：{header}");
+            onClick();
+        };
         return item;
     }
 
     private void OnDesktopExit(object? sender, ControlledApplicationLifetimeExitEventArgs e)
     {
+        _hangWatchdog?.Dispose();
+        _hangWatchdog = null;
         // 正常退出时自动清理临时崩溃恢复文件，仅在异常崩溃或热更新交接时保留恢复快照
         if (!_preserveRecoveryOnExit)
         {

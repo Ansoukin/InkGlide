@@ -1,0 +1,195 @@
+<faWindowing:FAAppWindow xmlns="https://github.com/avaloniaui"
+                         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                         xmlns:fa="using:FluentAvalonia.UI.Controls"
+                         xmlns:faWindowing="using:FluentAvalonia.UI.Windowing"
+                         xmlns:controls="using:InkGlide.Desktop.Controls"
+                         x:Class="InkGlide.Desktop.Views.FRandomSettingsWindow"
+                         Title="FRandom 设置"
+                         Width="1080" Height="700"
+                         MinWidth="820" MinHeight="560"
+                         WindowStartupLocation="CenterScreen"
+                         TransparencyLevelHint="Mica,None"
+                         Background="{DynamicResource SolidBackgroundFillColorBaseBrush}">
+    <Grid RowDefinitions="48,*">
+        <Grid Grid.Row="0"
+              ColumnDefinitions="240,*,Auto"
+              Margin="8,0,148,0"
+              Background="Transparent"
+              WindowDecorationProperties.ElementRole="TitleBar">
+            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <Button x:Name="BackButton"
+                        Width="36" Height="32"
+                        Padding="0"
+                        CornerRadius="6"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        ToolTip.Tip="返回上一页或回到点名主窗体"
+                        Click="OnBackClick"
+                        WindowDecorationProperties.ElementRole="User" />
+                <controls:BrandLogoIcon Width="18" Height="18" VerticalAlignment="Center" Margin="2,0,0,0" />
+                <TextBlock Text="FRandom 设置" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" Margin="2,0,0,0" />
+            </StackPanel>
+
+            <Grid Grid.Column="1"
+                  MaxWidth="380"
+                  HorizontalAlignment="Stretch"
+                  VerticalAlignment="Center"
+                  WindowDecorationProperties.ElementRole="User">
+                <TextBox x:Name="SearchBox"
+                         Height="32"
+                         CornerRadius="6"
+                         PlaceholderText="搜索设置..."
+                         TextChanged="OnSearchTextChanged"
+                         KeyDown="OnSearchKeyDown">
+                    <TextBox.InnerRightContent>
+                        <TextBlock x:Name="SearchBoxIcon"
+                                   FontSize="13"
+                                   Opacity="0.6"
+                                   Margin="0,0,10,0"
+                                   VerticalAlignment="Center" />
+                    </TextBox.InnerRightContent>
+                </TextBox>
+            </Grid>
+
+            <StackPanel Grid.Column="2"
+                        Orientation="Horizontal"
+                        Spacing="6"
+                        VerticalAlignment="Center"
+                        Margin="12,0,0,0"
+                        WindowDecorationProperties.ElementRole="User">
+                <Button x:Name="ThemeToggleButton"
+                        Width="32" Height="30"
+                        Padding="0"
+                        CornerRadius="6"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        ToolTip.Tip="切换浅色 / 深色主题"
+                        Click="OnQuickThemeToggleClick" />
+                <TextBlock x:Name="VersionBadgeText"
+                           FontSize="12"
+                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                           VerticalAlignment="Center"
+                           Margin="2,0,2,0" />
+                <Button x:Name="MoreActionsButton"
+                        Width="32" Height="30"
+                        Padding="0"
+                        CornerRadius="6"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        ToolTip.Tip="更多选项">
+                    <Button.Flyout>
+                        <MenuFlyout Placement="BottomEdgeAlignedRight">
+                            <MenuItem Header="返回课堂点名窗口" Click="OnOpenMainWindowClick" />
+                            <MenuItem Header="打开 InkGlide 主设置" Click="OnOpenInkGlideSettingsClick" />
+                            <Separator />
+                            <MenuItem Header="打开点名数据目录" Click="OnOpenFRandomDataDirClick" />
+                        </MenuFlyout>
+                    </Button.Flyout>
+                </Button>
+            </StackPanel>
+        </Grid>
+
+        <Grid Grid.Row="1">
+            <fa:FANavigationView x:Name="NavView"
+                                 PaneDisplayMode="Left"
+                                 OpenPaneLength="236"
+                                 IsSettingsVisible="False"
+                                 IsBackButtonVisible="False"
+                                 IsPaneOpen="True"
+                                 ItemInvoked="OnNavigationItemInvoked">
+                <Border CornerRadius="8,0,0,0"
+                        Background="{DynamicResource LayerFillColorDefaultBrush}"
+                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                        BorderThickness="1,1,0,0">
+                    <Panel>
+                        <!-- 常规设置页滚动容器 -->
+                        <ScrollViewer x:Name="ContentScrollViewer"
+                                      Padding="34,22,34,34"
+                                      VerticalScrollBarVisibility="Auto">
+                            <StackPanel Spacing="14" MaxWidth="880" HorizontalAlignment="Stretch">
+                                <StackPanel Spacing="4">
+                                    <TextBlock x:Name="PageTitleText"
+                                               FontSize="26"
+                                               FontWeight="SemiBold" />
+                                    <TextBlock x:Name="PageSubtitleText"
+                                               FontSize="13"
+                                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                               TextWrapping="Wrap" />
+                                </StackPanel>
+
+                                <StackPanel x:Name="PageBodyPanel" Spacing="6" />
+                            </StackPanel>
+                        </ScrollViewer>
+
+                        <!-- 满高表格页容器（成员名单 / 抽奖名单） -->
+                        <Grid x:Name="FullHeightHostGrid"
+                              IsVisible="False"
+                              Margin="28,20,28,20" />
+
+                        <!-- 右侧滑出管理抽屉（切换名册 / 批量导入 / 编辑成员 / 奖池管理） -->
+                        <Grid x:Name="SettingsDrawerOverlay"
+                              IsVisible="False"
+                              ColumnDefinitions="*,380">
+                            <Border Grid.Column="0"
+                                    Background="#40000000"
+                                    PointerPressed="OnDrawerScrimPressed" />
+                            <Border Grid.Column="1"
+                                    Background="{DynamicResource SolidBackgroundFillColorSecondaryBrush}"
+                                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1,0,0,0"
+                                    BoxShadow="-8 0 24 0 #26000000">
+                                <Grid RowDefinitions="Auto,*">
+                                    <Grid Grid.Row="0"
+                                          ColumnDefinitions="*,Auto"
+                                          Margin="20,16,14,12">
+                                        <StackPanel Spacing="2" VerticalAlignment="Center">
+                                            <TextBlock x:Name="DrawerTitleText"
+                                                       FontSize="17"
+                                                       FontWeight="SemiBold" />
+                                            <TextBlock x:Name="DrawerSubtitleText"
+                                                       FontSize="12"
+                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                        </StackPanel>
+                                        <Button x:Name="DrawerCloseButton"
+                                                Grid.Column="1"
+                                                Width="32" Height="32"
+                                                Padding="0"
+                                                CornerRadius="6"
+                                                Background="Transparent"
+                                                BorderThickness="0"
+                                                ToolTip.Tip="关闭抽屉"
+                                                Click="OnDrawerCloseClick" />
+                                    </Grid>
+
+                                    <ScrollViewer Grid.Row="1"
+                                                  Padding="20,4,20,20"
+                                                  VerticalScrollBarVisibility="Auto">
+                                        <StackPanel x:Name="DrawerBodyPanel" Spacing="12" />
+                                    </ScrollViewer>
+                                </Grid>
+                            </Border>
+                        </Grid>
+                    </Panel>
+                </Border>
+            </fa:FANavigationView>
+
+            <Border x:Name="SearchResultsOverlay"
+                    IsVisible="False"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Top"
+                    Margin="0,4,0,0"
+                    Width="440"
+                    MaxHeight="340"
+                    CornerRadius="10"
+                    Padding="8"
+                    Background="{DynamicResource SolidBackgroundFillColorSecondaryBrush}"
+                    BorderBrush="{DynamicResource SurfaceStrokeColorFlyoutBrush}"
+                    BorderThickness="1"
+                    BoxShadow="0 10 28 0 #38000000">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel x:Name="SearchResultsPanel" Spacing="3" />
+                </ScrollViewer>
+            </Border>
+        </Grid>
+    </Grid>
+</faWindowing:FAAppWindow>

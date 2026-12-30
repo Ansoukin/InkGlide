@@ -30,9 +30,11 @@ public sealed class InkGlideWindowCoordinator
     private readonly Func<PptResumeDialogWindow?> _getPptResumeDialog;
     private readonly Func<SettingsWindow?> _getSettingsWindow;
     private readonly Func<FRandomMainWindow?> _getFRandomMainWindow;
+    private readonly Func<FRandomSettingsWindow?>? _getFRandomSettingsWindow;
     private readonly Func<FRandomMiniFloatWindow?> _getFRandomMiniFloat;
     private readonly Func<FRandomResultOverlayWindow?> _getFRandomResultOverlay;
     private readonly Func<nint> _getNotificationToastHwnd;
+    private readonly Func<DevBuildWatermarkWindow?>? _getDevWatermarkWindow;
 
     private bool _toolbarWasVisibleBeforeBoard;
     private bool _pptControlsWasVisibleBeforeBoard;
@@ -49,7 +51,9 @@ public sealed class InkGlideWindowCoordinator
         Func<FRandomMainWindow?> getFRandomMainWindow,
         Func<FRandomMiniFloatWindow?> getFRandomMiniFloat,
         Func<FRandomResultOverlayWindow?> getFRandomResultOverlay,
-        Func<nint> getNotificationToastHwnd)
+        Func<nint> getNotificationToastHwnd,
+        Func<DevBuildWatermarkWindow?>? getDevWatermarkWindow = null,
+        Func<FRandomSettingsWindow?>? getFRandomSettingsWindow = null)
     {
         _getAnnotationWindow = getAnnotationWindow;
         _getToolbarWindow = getToolbarWindow;
@@ -58,9 +62,11 @@ public sealed class InkGlideWindowCoordinator
         _getPptResumeDialog = getPptResumeDialog;
         _getSettingsWindow = getSettingsWindow;
         _getFRandomMainWindow = getFRandomMainWindow;
+        _getFRandomSettingsWindow = getFRandomSettingsWindow;
         _getFRandomMiniFloat = getFRandomMiniFloat;
         _getFRandomResultOverlay = getFRandomResultOverlay;
         _getNotificationToastHwnd = getNotificationToastHwnd;
+        _getDevWatermarkWindow = getDevWatermarkWindow;
     }
 
     public bool IsFullscreenBoardActive =>
@@ -134,7 +140,8 @@ public sealed class InkGlideWindowCoordinator
             AddIfVisible(h);
         }
 
-        // Tier 5: 系统级提醒胶囊
+        // Tier 5: 系统级提醒胶囊与开发构建穿透水印
+        AddWindowIfVisible(_getDevWatermarkWindow?.Invoke());
         AddIfVisible(_getNotificationToastHwnd());
 
         // Tier 4: 高优先级浮窗、确认对话框与全屏场景下被提升的工具窗口
@@ -146,6 +153,7 @@ public sealed class InkGlideWindowCoordinator
         if (inBoard)
         {
             AddWindowIfVisible(_getSettingsWindow());
+            AddWindowIfVisible(_getFRandomSettingsWindow?.Invoke());
             AddWindowIfVisible(_getFRandomMainWindow());
 
             // Tier 2: 全屏白板/展台舞台，强制确保桌面悬浮栏不残留显示
@@ -187,6 +195,10 @@ public sealed class InkGlideWindowCoordinator
         if (_getSettingsWindow() is { IsVisible: true } settings)
         {
             settings.PresentWithContextZOrder(elevate);
+        }
+        if (_getFRandomSettingsWindow?.Invoke() is { IsVisible: true } frandomSettings)
+        {
+            frandomSettings.PresentWithContextZOrder(elevate);
         }
         if (_getFRandomMainWindow() is { IsVisible: true } frandom)
         {

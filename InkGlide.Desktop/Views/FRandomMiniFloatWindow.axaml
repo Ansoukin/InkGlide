@@ -4,19 +4,19 @@
         Title="FRandom 迷你悬浮窗"
         WindowDecorations="None"
         ShowInTaskbar="False"
+        ShowActivated="False"
         CanResize="False"
         Topmost="False"
         TransparencyLevelHint="Transparent"
         Background="Transparent"
         SizeToContent="WidthAndHeight">
-    <Border CornerRadius="14"
-            Padding="8,6"
-            Margin="6"
-            Background="#EA1D2229"
-            BorderBrush="#55FFFFFF"
+    <Border x:Name="CapsuleBorder"
+            CornerRadius="12"
+            Padding="7,6"
+            Margin="8"
             BorderThickness="1"
-            BoxShadow="0 6 18 0 #55000000"
+            BoxShadow="0 6 20 0 #34000000"
             PointerPressed="OnDragPointerPressed">
-        <StackPanel x:Name="ButtonsHost" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" />
+        <StackPanel x:Name="ButtonsHost" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" />
     </Border>
 </Window>

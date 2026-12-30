@@ -12,6 +12,8 @@ public static class Win32WindowHelper
 {
     public const int SwHide = 0;
     public const int SwShowNoActivate = 4;
+    public const int SwShow = 5;
+    public const int SwRestore = 9;
 
     public const uint SwpNoSize = 0x0001;
     public const uint SwpNoMove = 0x0002;
@@ -218,6 +220,63 @@ public static class Win32WindowHelper
 
     [DllImport("user32.dll")]
     public static extern bool ShowWindow(nint hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(nint hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool BringWindowToTop(nint hWnd);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, [MarshalAs(UnmanagedType.Bool)] bool fAttach);
+
+    /// <summary>
+    /// 统一还原最小化窗口并突破 Windows 前台锁将其可靠置前激活（不破坏置顶/非置顶状态）。
+    /// </summary>
+    public static bool BringToForegroundAndRestore(nint hwnd, bool keepTopMost)
+    {
+        if (hwnd == nint.Zero) return false;
+
+        var wasMinimized = IsIconic(hwnd);
+        ShowWindow(hwnd, wasMinimized ? SwRestore : SwShow);
+
+        var fgHwnd = GetForegroundWindow();
+        var currentTid = GetCurrentThreadId();
+        var fgTid = fgHwnd != nint.Zero ? GetWindowThreadProcessId(fgHwnd, out _) : 0;
+        var attached = fgTid != 0 && fgTid != currentTid && AttachThreadInput(currentTid, fgTid, true);
+        try
+        {
+            const uint posFlags = SwpNoMove | SwpNoSize | SwpShowWindow;
+            if (keepTopMost)
+            {
+                SetWindowPos(hwnd, HwndTopMost, 0, 0, 0, 0, posFlags);
+            }
+            else
+            {
+                // 通过瞬时置顶再撤回置顶的方式可靠突破系统 Z-Order 锁定，确保窗口浮到最前且不粘滞置顶。
+                SetWindowPos(hwnd, HwndTopMost, 0, 0, 0, 0, posFlags);
+                SetWindowPos(hwnd, HwndNoTopMost, 0, 0, 0, 0, posFlags);
+            }
+
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+        }
+        finally
+        {
+            if (attached)
+            {
+                AttachThreadInput(currentTid, fgTid, false);
+            }
+        }
+
+        return wasMinimized;
+    }
 
     [DllImport("user32.dll")]
     private static extern int SetWindowRgn(nint hWnd, nint hRgn, [MarshalAs(UnmanagedType.Bool)] bool bRedraw);

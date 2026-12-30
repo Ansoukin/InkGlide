@@ -537,6 +537,51 @@ public sealed class InkGlideSettings
     [JsonPropertyName("frandom.simpleModeEnabled")]
     public bool FRandomSimpleModeEnabled { get; set; }
 
+    [JsonPropertyName("frandom.ui.controlPanelOnLeft")]
+    public bool FRandomControlPanelOnLeft { get; set; }
+
+    [JsonPropertyName("frandom.ui.resultFontSize")]
+    public int FRandomResultFontSize { get; set; } = 44;
+
+    [JsonPropertyName("frandom.ui.resultCardStyle")]
+    public bool FRandomResultCardStyle { get; set; }
+
+    [JsonPropertyName("frandom.ui.showStudentTags")]
+    public bool FRandomShowStudentTags { get; set; }
+
+    [JsonPropertyName("frandom.ui.showStudentWeight")]
+    public bool FRandomShowStudentWeight { get; set; }
+
+    [JsonPropertyName("frandom.ui.mainWindowTopmost")]
+    public bool FRandomMainWindowTopmost { get; set; }
+
+    [JsonPropertyName("frandom.ui.showResetButton")]
+    public bool FRandomShowResetButton { get; set; } = true;
+
+    [JsonPropertyName("frandom.ui.showRemainingButton")]
+    public bool FRandomShowRemainingButton { get; set; } = true;
+
+    [JsonPropertyName("frandom.ui.showCountSummary")]
+    public bool FRandomShowCountSummary { get; set; } = true;
+
+    [JsonPropertyName("frandom.ui.animationMode")]
+    public int FRandomAnimationMode { get; set; }
+
+    [JsonPropertyName("frandom.ui.animationStyle")]
+    public int FRandomAnimationStyle { get; set; }
+
+    [JsonPropertyName("frandom.ui.showIdInStage")]
+    public bool FRandomShowIdInStage { get; set; } = true;
+
+    [JsonPropertyName("frandom.ui.fullscreenOnMainWindow")]
+    public bool FRandomFullscreenOnMainWindow { get; set; }
+
+    [JsonPropertyName("frandom.number.rangeMin")]
+    public int FRandomNumberRangeMin { get; set; } = 1;
+
+    [JsonPropertyName("frandom.number.rangeMax")]
+    public int FRandomNumberRangeMax { get; set; } = 50;
+
     [JsonPropertyName("frandom.linkage.drawPolicyInBreak")]
     public BreakDrawPolicy FRandomDrawPolicyInBreak { get; set; } = BreakDrawPolicy.Allow;
 
@@ -797,5 +842,10 @@ public sealed class InkGlideSettings
         ShapeHoldDelayMs = Math.Clamp(ShapeHoldDelayMs, 200, 800);
         PerformanceIdleTextureReleaseSec = Math.Clamp(PerformanceIdleTextureReleaseSec, 0, 300);
         LogsRetentionDays = Math.Clamp(LogsRetentionDays, 3, 60);
+        FRandomResultFontSize = Math.Clamp(FRandomResultFontSize, 24, 96);
+        FRandomAnimationMode = Math.Clamp(FRandomAnimationMode, 0, 2);
+        FRandomAnimationStyle = Math.Clamp(FRandomAnimationStyle, 0, 3);
+        FRandomNumberRangeMin = Math.Clamp(FRandomNumberRangeMin, 0, 99999);
+        FRandomNumberRangeMax = Math.Clamp(FRandomNumberRangeMax, Math.Max(FRandomNumberRangeMin + 1, 1), 100000);
     }
 }

@@ -10,9 +10,9 @@ using Microsoft.Extensions.Logging;
 namespace InkGlide.Core.Services;
 
 /// <summary>
-/// InkGlide 侧 Fabric Bus 统一协同服务：
-/// 负责登记 suites/registry.json、以 SuiteReadOnly 角色长连宿主、
-/// 处理 6 个反向 RPC 与 5 个宿主推送事件，并在离线时无缝降级为单机自治模式。
+/// InkGlide 侧 Fabric Bus 协同服务：
+/// 负责登记 suites/registry.json、以只读协同角色连接宿主、
+/// 处理反向指令与宿主推送事件，并在未联机时保持独立运行。
 /// </summary>
 public sealed class InkGlideFabricBusService : IAsyncDisposable
 {
@@ -24,6 +24,7 @@ public sealed class InkGlideFabricBusService : IAsyncDisposable
 
     private SuiteBusClient? _client;
     private bool _started;
+    private SuiteClientConnectionState? _lastLoggedState;
     private string _currentMode = "Mouse";
     private bool _pptSlideshowActive;
     private bool _frandomOpen;
@@ -72,7 +73,7 @@ public sealed class InkGlideFabricBusService : IAsyncDisposable
 
         if (!_settingsService.Current.FabricBusEnabled)
         {
-            _logger.LogInformation("Fabric Bus 协同已由用户关闭，保持单机自治运行。");
+            _logger.LogInformation("ClassFabric 联动已关闭，当前独立运行。");
             return;
         }
 
@@ -116,7 +117,30 @@ public sealed class InkGlideFabricBusService : IAsyncDisposable
         _client = CreateClient();
         _client.StateChanged += state =>
         {
-            _logger.LogInformation("Fabric Bus 连接状态变更：{State}", state);
+            if (_lastLoggedState != state)
+            {
+                var prev = _lastLoggedState;
+                _lastLoggedState = state;
+                if (state == SuiteClientConnectionState.StandaloneIdle)
+                {
+                    _logger.LogInformation(prev == SuiteClientConnectionState.Synchronized
+                        ? "与 ClassFabric 断开连接，已切回独立运行，后台将继续等待重连。"
+                        : "未检测到运行中的 ClassFabric，当前独立运行，后台每 30 秒自动探测一次。");
+                }
+                else if (state == SuiteClientConnectionState.Synchronized)
+                {
+                    _logger.LogInformation("已连接并同步 ClassFabric。");
+                }
+                else if (state == SuiteClientConnectionState.Connecting && prev is null)
+                {
+                    _logger.LogInformation("正在检测本机 ClassFabric 运行状态...");
+                }
+                else
+                {
+                    _logger.LogDebug("ClassFabric 联机状态更新：{State}", state);
+                }
+            }
+
             ConnectionStateChanged?.Invoke(state);
         };
         _client.Synchronized += snapshot =>
