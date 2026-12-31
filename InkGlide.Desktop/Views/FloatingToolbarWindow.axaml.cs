@@ -154,6 +154,12 @@ public sealed partial class FloatingToolbarWindow : Window
     private Point _holdOrigin;
     private int _selectedQuickPickCount = 1;
     private List<int> _quickPickPresets = [1, 2, 3, 4, 5, 6];
+    private bool _hasInitializedPlacement;
+    private bool _lastEffectiveRadialMode;
+    private PixelPoint? _lastRadialCenterScreenPx;
+
+    public bool IsClassicFolded => _isFolded;
+    public bool IsEffectiveRadialMode => EffectiveIsRadialMode();
 
     public nint ActiveFlyoutHwnd =>
         _toolFlyoutWindow is { IsVisible: true }
@@ -237,6 +243,8 @@ public sealed partial class FloatingToolbarWindow : Window
 
         ApplySettings(_settings);
         PositionToConfiguredPlacement();
+        _lastEffectiveRadialMode = EffectiveIsRadialMode();
+        _hasInitializedPlacement = true;
     }
 
     public void SuspendForFullscreenScene()
@@ -361,9 +369,11 @@ public sealed partial class FloatingToolbarWindow : Window
             }
             else
             {
+                // 窗口裁剪区域须完整包住外盘/圆球的柔和阴影衰减区，避免边缘出现一刀切硬边；
+                // 真实指针点击穿透仍由 HitTestToolbarScreenPx 按紧凑圆形半径精准裁决。
                 var rDip = (_isRadialExpanded || _radialAnimProgress > 0.08)
-                    ? _radialOuterDiscDip + 16.0
-                    : _radialBallRadiusDip + 16.0;
+                    ? _radialOuterDiscDip + 46.0
+                    : _radialBallRadiusDip + 28.0;
                 var rPx = (int)Math.Ceiling(rDip * dpi);
                 var cx = winW / 2;
                 var cy = winH / 2;
@@ -1616,6 +1626,29 @@ public sealed partial class FloatingToolbarWindow : Window
     private void RebuildVisualState()
     {
         var isRadial = EffectiveIsRadialMode();
+        var modeChanged = _hasInitializedPlacement && isRadial != _lastEffectiveRadialMode;
+        if (modeChanged && !isRadial)
+        {
+            var screen = Screens.Primary;
+            if (screen is not null && IsVisible)
+            {
+                var wa = GetEffectiveScreenArea(screen);
+                var (wPx, hPx) = GetRadialWindowSizePx(_cachedDpiScale);
+                var curCx = Position.X + wPx / 2;
+                var curCy = Position.Y + hPx / 2;
+                if (wa.Contains(new PixelPoint(curCx, curCy)))
+                {
+                    _lastRadialCenterScreenPx = new PixelPoint(curCx, curCy);
+                }
+            }
+
+            _isRadialExpanded = false;
+            _radialAnimProgress = 0;
+            _radialAnimTarget = 0;
+        }
+
+        _lastEffectiveRadialMode = isRadial;
+
         ClassicBarPanel.IsVisible = !isRadial;
         RadialBallCanvas.IsVisible = isRadial;
 
@@ -1630,8 +1663,28 @@ public sealed partial class FloatingToolbarWindow : Window
             _classicExtentAnimActive = false;
             _classicSlideAnimActive = false;
             FinishClassicMorphNodes();
+            if (modeChanged)
+            {
+                _isRadialExpanded = false;
+                _radialAnimProgress = 0;
+                _radialAnimTarget = 0;
+                _isBottomEdgeWeakened = false;
+            }
+
             BuildRadialVisualTree();
             ConfigureClassicViewportBounds();
+            if (modeChanged)
+            {
+                PositionRadialBallSafely(preferSavedCenter: true);
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (EffectiveIsRadialMode())
+                    {
+                        PositionRadialBallSafely(preferSavedCenter: true);
+                        UpdateWindowClickRegion();
+                    }
+                }, DispatcherPriority.Loaded);
+            }
         }
         else
         {
@@ -1651,6 +1704,12 @@ public sealed partial class FloatingToolbarWindow : Window
             _classicExpandCurrentWidth = _isFolded ? 0.0 : _classicExpandFullWidth;
             _classicExpandTargetWidth = _classicExpandCurrentWidth;
             ConfigureClassicViewportBounds();
+            if (modeChanged)
+            {
+                _isBottomEdgeWeakened = false;
+                PositionToConfiguredPlacement();
+                Dispatcher.UIThread.Post(UpdateWindowClickRegion, DispatcherPriority.Loaded);
+            }
             if (!_isFolded)
             {
                 RefreshActiveToolVisuals();
@@ -2181,7 +2240,8 @@ public sealed partial class FloatingToolbarWindow : Window
         var ballRadius = ballSize * 0.5;
         var iconOrbitR = Math.Clamp(ballRadius + 46.0, 70.0, Math.Clamp(_settings.RadialRingRadiusDip * 0.84, 74.0, 112.0));
         var outerDiscR = iconOrbitR + 30.0;
-        var canvasSize = Math.Ceiling((outerDiscR + 22.0) * 2.0);
+        // 预留 46 dip 阴影扩散与展开弹簧过冲余量，确保高斯阴影自然淡出至 0% 而不被窗体边缘裁切。
+        var canvasSize = Math.Ceiling((outerDiscR + 46.0) * 2.0);
 
         _radialBallRadiusDip = ballRadius;
         _radialOuterDiscDip = outerDiscR;
@@ -2208,7 +2268,7 @@ public sealed partial class FloatingToolbarWindow : Window
             IsVisible = false
         };
 
-        // 圆盘基底采用 Fluent 2 中性 Mica 灰阶（深色 #202020 / 浅色 #F3F3F3，零蓝偏与假高光）。
+        // 圆盘基底采用中性 Mica 灰阶（深色 #202020 / 浅色 #F3F3F3，零蓝偏）。
         var discBaseFill = isDark
             ? new LinearGradientBrush
             {
@@ -2240,8 +2300,8 @@ public sealed partial class FloatingToolbarWindow : Window
             BorderBrush = new SolidColorBrush(isDark ? Color.Parse("#22FFFFFF") : Color.Parse("#24000000")),
             BorderThickness = new Thickness(1),
             BoxShadow = new BoxShadows(
-                new BoxShadow { OffsetX = 0, OffsetY = 12, Blur = 30, Spread = 0, Color = isDark ? Color.Parse("#66000000") : Color.Parse("#2A000000") },
-                [new BoxShadow { OffsetX = 0, OffsetY = 2, Blur = 6, Spread = 0, Color = isDark ? Color.Parse("#38000000") : Color.Parse("#14000000") }])
+                new BoxShadow { OffsetX = 0, OffsetY = 8, Blur = 24, Spread = 0, Color = isDark ? Color.Parse("#4D000000") : Color.Parse("#24000000") },
+                [new BoxShadow { OffsetX = 0, OffsetY = 2, Blur = 6, Spread = 0, Color = isDark ? Color.Parse("#2E000000") : Color.Parse("#12000000") }])
         };
         // 圆盘区域拦截指针输入，防止穿透到底层批注画布。
         discBorder.PointerPressed += (_, e) => e.Handled = true;
@@ -2371,7 +2431,7 @@ public sealed partial class FloatingToolbarWindow : Window
         Canvas.SetTop(_radialRingLayer, cy - outerDiscR);
         RadialBallCanvas.Children.Add(_radialRingLayer);
 
-        // 中心悬浮圆球容器：采用 Fluent 2 抬升卡片层（深色 #2C2C2C / 浅色 #FFFFFF）。
+        // 中心悬浮圆球容器：采用中性抬升卡片层（深色 #2C2C2C / 浅色 #FFFFFF）。
         var ballFill = isDark
             ? new LinearGradientBrush
             {
@@ -2445,8 +2505,8 @@ public sealed partial class FloatingToolbarWindow : Window
             BorderBrush = new SolidColorBrush(isDark ? Color.Parse("#24FFFFFF") : Color.Parse("#22000000")),
             BorderThickness = new Thickness(1),
             BoxShadow = new BoxShadows(
-                new BoxShadow { OffsetX = 0, OffsetY = 6, Blur = 18, Spread = 0, Color = isDark ? Color.Parse("#5E000000") : Color.Parse("#24000000") },
-                [new BoxShadow { OffsetX = 0, OffsetY = 1, Blur = 4, Spread = 0, Color = isDark ? Color.Parse("#36000000") : Color.Parse("#12000000") }]),
+                new BoxShadow { OffsetX = 0, OffsetY = 5, Blur = 16, Spread = 0, Color = isDark ? Color.Parse("#4A000000") : Color.Parse("#1E000000") },
+                [new BoxShadow { OffsetX = 0, OffsetY = 1, Blur = 4, Spread = 0, Color = isDark ? Color.Parse("#2A000000") : Color.Parse("#10000000") }]),
             RenderTransformOrigin = new RelativePoint(0.5, 0.5, RelativeUnit.Relative),
             RenderTransform = _radialCenterScale,
             Cursor = new Cursor(StandardCursorType.Hand),
@@ -2722,16 +2782,65 @@ public sealed partial class FloatingToolbarWindow : Window
         UpdateWindowClickRegion();
     }
 
+    private (int WidthPx, int HeightPx) GetRadialWindowSizePx(double scale) =>
+        ((int)Math.Ceiling(_radialCanvasDip * scale), (int)Math.Ceiling((_radialCanvasDip + 16.0) * scale));
+
+    private void PositionRadialBallSafely(bool preferSavedCenter)
+    {
+        var screen = Screens.Primary;
+        if (screen is null) return;
+
+        var wa = GetEffectiveScreenArea(screen);
+        var dpi = Math.Max(0.5, screen.Scaling);
+        _cachedDpiScale = dpi;
+
+        var (winWpx, winHpx) = GetRadialWindowSizePx(dpi);
+        var ballRpx = (int)Math.Round(_radialBallRadiusDip * dpi);
+        var marginPx = (int)Math.Round(12 * dpi);
+        var minCx = wa.X + ballRpx + marginPx;
+        var maxCx = Math.Max(minCx, wa.Right - ballRpx - marginPx);
+        var minCy = wa.Y + ballRpx + marginPx;
+        var maxCy = Math.Max(minCy, wa.Bottom - ballRpx - marginPx);
+
+        int cx;
+        int cy;
+        if (preferSavedCenter && _lastRadialCenterScreenPx is { } saved)
+        {
+            cx = Math.Clamp(saved.X, minCx, maxCx);
+            cy = Math.Clamp(saved.Y, minCy, maxCy);
+        }
+        else
+        {
+            cx = Math.Clamp(wa.Right - ballRpx - (int)Math.Round(28 * dpi), minCx, maxCx);
+            cy = Math.Clamp(wa.Y + (int)Math.Round(wa.Height * 0.52), minCy, maxCy);
+        }
+
+        var island = App.CurrentApp.FabricBus.LatestIslandBounds;
+        if (island is { IsVisible: true })
+        {
+            var r = island.PhysicalRect;
+            if (cx + ballRpx > r.Left && cx - ballRpx < r.Right &&
+                cy + ballRpx > r.Top && cy - ballRpx < r.Bottom)
+            {
+                cy = Math.Clamp(r.Bottom + ballRpx + (int)Math.Round(12 * dpi), minCy, maxCy);
+            }
+        }
+
+        Position = new PixelPoint(cx - winWpx / 2, cy - winHpx / 2);
+        _lastRadialCenterScreenPx = new PixelPoint(cx, cy);
+        _radialOriginBeforeShift = null;
+    }
+
     private void ShiftInsideScreenIfNeeded()
     {
         var screen = Screens.Primary;
         if (screen is null) return;
         var wa = GetEffectiveScreenArea(screen);
         var scale = screen.Scaling;
-        var sizePx = (int)Math.Ceiling((_radialCanvasDip + 16) * scale);
+        var (winWpx, winHpx) = GetRadialWindowSizePx(scale);
 
-        var clampedX = Math.Clamp(Position.X, wa.X + 4, Math.Max(wa.X + 4, wa.Right - sizePx - 4));
-        var clampedY = Math.Clamp(Position.Y, wa.Y + 4, Math.Max(wa.Y + 4, wa.Bottom - sizePx - 4));
+        var clampedX = Math.Clamp(Position.X, wa.X + 4, Math.Max(wa.X + 4, wa.Right - winWpx - 4));
+        var clampedY = Math.Clamp(Position.Y, wa.Y + 4, Math.Max(wa.Y + 4, wa.Bottom - winHpx - 4));
         if (clampedX != Position.X || clampedY != Position.Y)
         {
             _radialOriginBeforeShift = Position;
@@ -3084,10 +3193,7 @@ public sealed partial class FloatingToolbarWindow : Window
 
         if (EffectiveIsRadialMode())
         {
-            var winPx = (int)Math.Ceiling((_radialCanvasDip + 16) * scale);
-            var rx = wa.Right - winPx / 2 - (int)Math.Round(56 * scale);
-            var ry = wa.Y + (int)Math.Round(wa.Height * 0.52) - winPx / 2;
-            Position = new PixelPoint(rx, ry);
+            PositionRadialBallSafely(preferSavedCenter: false);
             return;
         }
 
@@ -3139,9 +3245,10 @@ public sealed partial class FloatingToolbarWindow : Window
 
         if (EffectiveIsRadialMode())
         {
+            var (radialWpx, radialHpx) = GetRadialWindowSizePx(scale);
             var ballRpx = (int)Math.Round(_radialBallRadiusDip * scale);
-            var halfW = myW / 2;
-            var halfH = myH / 2;
+            var halfW = radialWpx / 2;
+            var halfH = radialHpx / 2;
             var minCenterX = wa.X + ballRpx + 6;
             var maxCenterX = wa.Right - ballRpx - 6;
             var minCenterY = wa.Y + ballRpx + 6;
@@ -3161,16 +3268,26 @@ public sealed partial class FloatingToolbarWindow : Window
                 }
             }
 
+            var visibleCenter = new PixelPoint(cx, cy);
             if (_settings.RadialEdgeSnapMode != RadialEdgeSnapMode.Free)
             {
                 var snapZone = (int)Math.Round(68 * scale);
                 var peekOffset = _settings.RadialEdgeSnapMode == RadialEdgeSnapMode.SnapHalfPeek
                     ? (int)Math.Round(ballRpx * 0.72)
                     : 0;
-                if (cx - wa.X <= snapZone) cx = wa.X + ballRpx + 6 - peekOffset;
-                else if (wa.Right - cx <= snapZone) cx = wa.Right - ballRpx - 6 + peekOffset;
+                if (cx - wa.X <= snapZone)
+                {
+                    cx = wa.X + ballRpx + 6 - peekOffset;
+                    if (peekOffset == 0) visibleCenter = new PixelPoint(cx, cy);
+                }
+                else if (wa.Right - cx <= snapZone)
+                {
+                    cx = wa.Right - ballRpx - 6 + peekOffset;
+                    if (peekOffset == 0) visibleCenter = new PixelPoint(cx, cy);
+                }
             }
 
+            _lastRadialCenterScreenPx = visibleCenter;
             Position = new PixelPoint(cx - halfW, cy - halfH);
             return;
         }

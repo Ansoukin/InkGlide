@@ -47,6 +47,8 @@
       <RootDir ParameterType="System.String" Required="true" />
       <VersionPrefix ParameterType="System.String" Required="true" />
       <CurrentBuildNumber ParameterType="System.Int32" Required="true" />
+      <CustomBuildNumber ParameterType="System.String" />
+      <LockBuildNumber ParameterType="System.Boolean" />
       <IsDebugBuild ParameterType="System.Boolean" Required="true" />
       <HashFile ParameterType="System.String" Required="true" />
       <GeneratedCsFile ParameterType="System.String" Required="true" />
@@ -126,7 +128,19 @@
             CurrentSourceHash = BitConverter.ToString(sha.Hash ?? Array.Empty<byte>()).Replace("-", "").ToLowerInvariant();
 
             var prevHash = File.Exists(HashFile) ? File.ReadAllText(HashFile).Trim() : string.Empty;
-            if (!string.IsNullOrEmpty(prevHash) && !string.Equals(prevHash, CurrentSourceHash, StringComparison.Ordinal))
+            if (!string.IsNullOrWhiteSpace(CustomBuildNumber) &&
+                int.TryParse(CustomBuildNumber.Trim(), out var parsedCustom) &&
+                parsedCustom > 0)
+            {
+                EffectiveBuildNumber = parsedCustom;
+                PendingBuildBump = parsedCustom != CurrentBuildNumber;
+            }
+            else if (LockBuildNumber)
+            {
+                EffectiveBuildNumber = CurrentBuildNumber;
+                PendingBuildBump = false;
+            }
+            else if (!string.IsNullOrEmpty(prevHash) && !string.Equals(prevHash, CurrentSourceHash, StringComparison.Ordinal))
             {
                 EffectiveBuildNumber = CurrentBuildNumber + 1;
                 PendingBuildBump = true;
@@ -178,6 +192,8 @@
       RootDir="$(_InkGlideRepoRoot)"
       VersionPrefix="$(VersionPrefix)"
       CurrentBuildNumber="$(InkGlideBuildNumber)"
+      CustomBuildNumber="$(InkGlideCustomBuildNumber)"
+      LockBuildNumber="$(InkGlideLockBuildNumber)"
       IsDebugBuild="$(_InkGlideIsDebug)"
       HashFile="$(_InkGlideHashFile)"
       GeneratedCsFile="$(_InkGlideBuildInfoFile)">

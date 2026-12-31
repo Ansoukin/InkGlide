@@ -17,6 +17,7 @@ public static class Win32WindowHelper
 
     public const uint SwpNoSize = 0x0001;
     public const uint SwpNoMove = 0x0002;
+    public const uint SwpNoZOrder = 0x0004;
     public const uint SwpNoActivate = 0x0010;
     public const uint SwpShowWindow = 0x0040;
     public const uint SwpAsyncWindowPos = 0x4000;
@@ -148,6 +149,62 @@ public static class Win32WindowHelper
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool IsIconic(nint hWnd);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DwmMargins
+    {
+        public int Left;
+        public int Right;
+        public int Top;
+        public int Bottom;
+    }
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmExtendFrameIntoClientArea(nint hwnd, ref DwmMargins margins);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(nint hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
+
+    /// <summary>
+    /// 为弹出菜单窗口扩展玻璃边框并启用原生暗色模式、平滑圆角与瞬态亚克力背景材质。
+    /// </summary>
+    public static bool ApplyFluentPopupBackdrop(nint hwnd, bool isDarkTheme)
+    {
+        if (hwnd == nint.Zero) return false;
+
+        try
+        {
+            var margins = new DwmMargins { Left = -1, Right = -1, Top = -1, Bottom = -1 };
+            _ = DwmExtendFrameIntoClientArea(hwnd, ref margins);
+
+            const int dwmwaUseImmersiveDarkMode = 20;
+            const int dwmwaWindowCornerPreference = 33;
+            const int dwmwaSystemBackdropType = 38;
+            const int dwmwcpRound = 2;
+            const int dwmsbtTransientWindow = 3;
+
+            var dark = isDarkTheme ? 1 : 0;
+            _ = DwmSetWindowAttribute(hwnd, dwmwaUseImmersiveDarkMode, ref dark, sizeof(int));
+
+            var corner = dwmwcpRound;
+            _ = DwmSetWindowAttribute(hwnd, dwmwaWindowCornerPreference, ref corner, sizeof(int));
+
+            var backdrop = dwmsbtTransientWindow;
+            return DwmSetWindowAttribute(hwnd, dwmwaSystemBackdropType, ref backdrop, sizeof(int)) == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static void ActivatePopupForeground(nint hwnd)
+    {
+        if (hwnd == nint.Zero) return;
+        _ = SetForegroundWindow(hwnd);
+    }
+
+    public static nint GetCurrentForegroundWindow() => GetForegroundWindow();
 
     [DllImport("user32.dll")]
     private static extern nint GetForegroundWindow();

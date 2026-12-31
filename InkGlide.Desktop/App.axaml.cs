@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Text.Json;
 using Avalonia;
@@ -84,7 +83,8 @@ public sealed partial class App : Application
     private DevBuildWatermarkWindow? _devWatermarkWindow;
     private CrashWindow? _activeCrashWindow;
     private UiHangWatchdogService? _hangWatchdog;
-    private TrayIcon? _trayIcon;
+    private Win32TrayIconHost? _trayIcon;
+    private FluentTrayMenuSession? _trayMenuSession;
     private bool _preserveRecoveryOnExit;
     private bool _isStartupCompleted;
     private ILogger<App>? _appLogger;
@@ -1667,170 +1667,176 @@ public sealed partial class App : Application
 
     private void InitializeTrayIcon()
     {
-        var menu = new NativeMenu();
-
-        // 顶部品牌标识项（点击直达关于与更新页）
-        var brandItem = new NativeMenuItem("InkGlide");
-        TrayMenuGlyphAssist.SetUseBrandLogo(brandItem, true);
-        brandItem.Click += (_, _) => ShowSettingsWindow("about");
-        menu.Items.Add(brandItem);
-
-        menu.Items.Add(new NativeMenuItemSeparator());
-
-        // 核心教学工作区（使用线性 FluentIcons 矢量图标，自动适配浅色与深色菜单主题）
-        var toggleToolbarItem = CreateTrayItem("显示 / 隐藏批注栏", FluentIcons.EyeRegular, () =>
-        {
-            if (_toolbarWindow is null || !_toolbarWindow.IsVisible)
-            {
-                EnsureToolbarWindow(startFolded: false);
-            }
-            else
-            {
-                _toolbarWindow.ToggleClassicFoldOrRadial();
-            }
-        });
-        menu.Items.Add(toggleToolbarItem);
-
-        menu.Items.Add(CreateTrayItem("自由白板", FluentIcons.WhiteboardRegular, () => OpenWhiteboard()));
-        menu.Items.Add(CreateTrayItem("视频展台", FluentIcons.VideoRegular, () => OpenVideoBooth()));
-
-        // 课堂工具二级子菜单
-        var classroomMenu = new NativeMenu();
-        classroomMenu.Items.Add(CreateTrayItem("课堂点名", FluentIcons.PeopleRegular, () => ShowFRandomWindow("rollcall")));
-        classroomMenu.Items.Add(CreateTrayItem("单次闪抽", FluentIcons.SparkleRegular, () => _ = TriggerQuickPickAsync(1)));
-        classroomMenu.Items.Add(CreateTrayItem("FRandom 设置", FluentIcons.OptionsRegular, () => ShowFRandomSettingsWindow("basic")));
-        classroomMenu.Items.Add(CreateTrayItem("课堂计时器", FluentIcons.TimerFilled, () => ShowTimer()));
-        classroomMenu.Items.Add(new NativeMenuItemSeparator());
-        classroomMenu.Items.Add(CreateTrayItem("区域 / 全屏截屏", FluentIcons.ScreenshotRegular, () => StartScreenCapture()));
-        classroomMenu.Items.Add(CreateTrayItem("冻结当前屏幕", FluentIcons.WeatherSnowflakeRegular, () => ToggleScreenFreeze()));
-
-        var classroomRoot = new NativeMenuItem("课堂工具") { Menu = classroomMenu };
-        TrayMenuGlyphAssist.SetGlyph(classroomRoot, FluentIcons.GridRegular);
-        menu.Items.Add(classroomRoot);
-
-        menu.Items.Add(new NativeMenuItemSeparator());
-
-        // 设置与维护
-        menu.Items.Add(CreateTrayItem("InkGlide 设置", FluentIcons.SettingsRegular, () => ShowSettingsWindow()));
-
-        var maintenanceMenu = new NativeMenu();
-        maintenanceMenu.Items.Add(CreateTrayItem("打开配置数据目录", FluentIcons.FolderOpenRegular, () =>
-        {
-            try
-            {
-                Process.Start(new ProcessStartInfo { FileName = Paths.DataDirectory, UseShellExecute = true });
-            }
-            catch
-            {
-                // 忽略资源管理器拉起异常。
-            }
-        }));
-        maintenanceMenu.Items.Add(CreateTrayItem("重新打开欢迎向导", FluentIcons.CompassNorthwestRegular, () => ShowOobeWindow()));
-
-        var maintenanceRoot = new NativeMenuItem("更多操作") { Menu = maintenanceMenu };
-        TrayMenuGlyphAssist.SetGlyph(maintenanceRoot, FluentIcons.MoreHorizontalRegular);
-        menu.Items.Add(maintenanceRoot);
-
-        menu.Items.Add(new NativeMenuItemSeparator());
-
-        menu.Items.Add(CreateTrayItem("重启", FluentIcons.ArrowResetRegular, RestartApplication));
-        menu.Items.Add(CreateTrayItem("退出", FluentIcons.ArrowExitRegular, ShutdownApplication));
-
-        _trayIcon = new TrayIcon
-        {
-            ToolTipText = $"InkGlide v{InkGlideCapabilitiesCatalog.AppVersion}",
-            Icon = LoadExactDpiTrayWindowIcon(),
-            Menu = menu,
-            IsVisible = SettingsService.Current.ShowTrayIcon
-        };
-        _trayIcon.Clicked += (_, _) =>
-        {
-            DebugConsoleService.WriteLog(LogLevel.Information, "Tray", "点击托盘图标：打开 InkGlide 设置");
-            ShowSettingsWindow();
-        };
-
-        var icons = new TrayIcons { _trayIcon };
-        TrayIcon.SetIcons(this, icons);
-    }
-
-    private static WindowIcon? LoadExactDpiTrayWindowIcon()
-    {
+        byte[] icoBytes = [];
         try
         {
             using var stream = AssetLoader.Open(new Uri("avares://InkGlide/Assets/AppLogo.ico"));
             using var copy = new MemoryStream();
             stream.CopyTo(copy);
-            var icoBytes = copy.ToArray();
-
-            var targetPx = Win32WindowHelper.GetSmallIconSizePx();
-            var matchedPng = TryExtractBestPngFromIco(icoBytes, targetPx);
-            if (matchedPng is not null)
-            {
-                using var pngStream = new MemoryStream(matchedPng);
-                return new WindowIcon(pngStream);
-            }
-
-            copy.Position = 0;
-            return new WindowIcon(copy);
+            icoBytes = copy.ToArray();
         }
         catch
         {
-            return null;
+            // 资源读取失败时交由 Win32TrayIconHost 尝试从磁盘图标路径兜底加载。
         }
+
+        var fallbackIcoPath = Path.Combine(AppContext.BaseDirectory, "Assets", "AppLogo.ico");
+        _trayMenuSession = new FluentTrayMenuSession();
+        _trayIcon = new Win32TrayIconHost(
+            icoBytes,
+            $"InkGlide v{InkGlideCapabilitiesCatalog.AppVersion}",
+            SettingsService.Current.ShowTrayIcon,
+            fallbackIcoPath);
+
+        _trayIcon.LeftClicked += () => Dispatcher.UIThread.Post(() =>
+        {
+            _trayMenuSession?.CloseAll();
+            DebugConsoleService.WriteLog(LogLevel.Information, "Tray", "点击托盘图标：打开 InkGlide 设置");
+            ShowSettingsWindow();
+        });
+
+        _trayIcon.ContextMenuRequested += (anchorRect, cursorPx) => Dispatcher.UIThread.Post(() =>
+            ShowTrayContextMenu(anchorRect, cursorPx));
     }
 
-    private static byte[]? TryExtractBestPngFromIco(byte[] icoBytes, int targetPx)
+    private void ShowTrayContextMenu(Win32WindowHelper.Win32Rect? anchorRect, (int X, int Y) cursorPx)
     {
-        if (icoBytes.Length < 6) return null;
-        var count = BinaryPrimitives.ReadUInt16LittleEndian(icoBytes.AsSpan(4, 2));
-        if (count == 0 || icoBytes.Length < 6 + count * 16) return null;
+        _trayMenuSession ??= new FluentTrayMenuSession();
+        var settings = SettingsService.Current;
 
-        int bestOffset = -1;
-        int bestSize = 0;
-        int bestScore = int.MaxValue;
+        var isToolbarShownAndExpanded = _toolbarWindow is { IsVisible: true } tb &&
+                                        (tb.IsEffectiveRadialMode || !tb.IsClassicFolded);
+        var toggleToolbarText = isToolbarShownAndExpanded ? "隐藏批注栏" : "显示批注栏";
+        var isRadial = settings.ToolbarMode == ToolbarMode.RadialBall;
+        var isAutoStartEnabled = settings.AutoStartMode is AutoStartMode.SelfAutoStart or AutoStartMode.FollowHostOrSelf;
 
-        for (var i = 0; i < count; i++)
+        var items = new List<FluentTrayMenuItem>
         {
-            var entryOffset = 6 + i * 16;
-            var w = icoBytes[entryOffset] == 0 ? 256 : icoBytes[entryOffset];
-            var size = (int)BinaryPrimitives.ReadUInt32LittleEndian(icoBytes.AsSpan(entryOffset + 8, 4));
-            var offset = (int)BinaryPrimitives.ReadUInt32LittleEndian(icoBytes.AsSpan(entryOffset + 12, 4));
-            if (size < 8 || offset < 0 || offset + size > icoBytes.Length) continue;
-
-            // 仅提取内嵌 PNG 帧，优先精确命中 SM_CXSMICON，其次取最接近的更大尺寸避免拉伸失真。
-            var isPng = icoBytes[offset] == 0x89 && icoBytes[offset + 1] == 0x50 &&
-                        icoBytes[offset + 2] == 0x4E && icoBytes[offset + 3] == 0x47;
-            if (!isPng) continue;
-
-            var score = w == targetPx
-                ? 0
-                : w > targetPx
-                    ? (w - targetPx)
-                    : 1000 + (targetPx - w);
-            if (score < bestScore)
+            FluentTrayMenuItem.BrandHeader("InkGlide", null, () =>
             {
-                bestScore = score;
-                bestOffset = offset;
-                bestSize = size;
-            }
-        }
-
-        if (bestOffset < 0 || bestSize <= 0) return null;
-        var result = new byte[bestSize];
-        Buffer.BlockCopy(icoBytes, bestOffset, result, 0, bestSize);
-        return result;
-    }
-
-    private static NativeMenuItem CreateTrayItem(string header, string glyph, Action onClick)
-    {
-        var item = new NativeMenuItem(header);
-        TrayMenuGlyphAssist.SetGlyph(item, glyph);
-        item.Click += (_, _) =>
-        {
-            DebugConsoleService.WriteLog(LogLevel.Information, "Tray", $"点击托盘菜单：{header}");
-            onClick();
+                DebugConsoleService.WriteLog(LogLevel.Information, "Tray", "点击托盘菜单：InkGlide");
+                ShowSettingsWindow("about");
+            }),
+            FluentTrayMenuItem.Separator(),
+            FluentTrayMenuItem.Action(toggleToolbarText, FluentIcons.EyeRegular, () =>
+            {
+                DebugConsoleService.WriteLog(LogLevel.Information, "Tray", $"点击托盘菜单：{toggleToolbarText}");
+                if (_toolbarWindow is null || !_toolbarWindow.IsVisible)
+                {
+                    EnsureToolbarWindow(startFolded: false);
+                }
+                else
+                {
+                    _toolbarWindow.ToggleClassicFoldOrRadial();
+                }
+            }),
+            FluentTrayMenuItem.SubMenu("批注栏形态", FluentIcons.WindowRegular,
+            [
+                FluentTrayMenuItem.Radio("经典条状批注栏", !isRadial, () =>
+                {
+                    DebugConsoleService.WriteLog(LogLevel.Information, "Tray", "点击托盘菜单：经典条状批注栏");
+                    settings.ToolbarMode = ToolbarMode.ClassicBar;
+                    _ = SettingsService.SaveAsync(settings, ["appearance.toolbarMode"]);
+                }),
+                FluentTrayMenuItem.Radio("环形悬浮球", isRadial, () =>
+                {
+                    DebugConsoleService.WriteLog(LogLevel.Information, "Tray", "点击托盘菜单：环形悬浮球");
+                    settings.ToolbarMode = ToolbarMode.RadialBall;
+                    _ = SettingsService.SaveAsync(settings, ["appearance.toolbarMode"]);
+                })
+            ]),
+            FluentTrayMenuItem.Action("自由白板", FluentIcons.WhiteboardRegular, () =>
+            {
+                DebugConsoleService.WriteLog(LogLevel.Information, "Tray", "点击托盘菜单：自由白板");
+                OpenWhiteboard();
+            }),
+            FluentTrayMenuItem.Action("视频展台", FluentIcons.VideoRegular, () =>
+            {
+                DebugConsoleService.WriteLog(LogLevel.Information, "Tray", "点击托盘菜单：视频展台");
+                OpenVideoBooth();
+            }),
+            FluentTrayMenuItem.SubMenu("课堂工具", FluentIcons.GridRegular,
+            [
+                FluentTrayMenuItem.Action("课堂点名", FluentIcons.PeopleRegular, () =>
+                {
+                    DebugConsoleService.WriteLog(LogLevel.Information, "Tray", "点击托盘菜单：课堂点名");
+                    ShowFRandomWindow("rollcall");
+                }),
+                FluentTrayMenuItem.Action("单次闪抽", FluentIcons.SparkleRegular, () =>
+                {
+                    DebugConsoleService.WriteLog(LogLevel.Information, "Tray", "点击托盘菜单：单次闪抽");
+                    _ = TriggerQuickPickAsync(1);
+                }),
+                FluentTrayMenuItem.Action("FRandom 设置", FluentIcons.OptionsRegular, () =>
+                {
+                    DebugConsoleService.WriteLog(LogLevel.Information, "Tray", "点击托盘菜单：FRandom 设置");
+                    ShowFRandomSettingsWindow("basic");
+                }),
+                FluentTrayMenuItem.Action("课堂计时器", FluentIcons.TimerRegular, () =>
+                {
+                    DebugConsoleService.WriteLog(LogLevel.Information, "Tray", "点击托盘菜单：课堂计时器");
+                    ShowTimer();
+                }),
+                FluentTrayMenuItem.Separator(),
+                FluentTrayMenuItem.Action("区域 / 全屏截屏", FluentIcons.ScreenshotRegular, () =>
+                {
+                    DebugConsoleService.WriteLog(LogLevel.Information, "Tray", "点击托盘菜单：区域 / 全屏截屏");
+                    StartScreenCapture();
+                }),
+                FluentTrayMenuItem.Toggle("冻结当前屏幕", IsScreenFrozen, () =>
+                {
+                    DebugConsoleService.WriteLog(LogLevel.Information, "Tray", "点击托盘菜单：冻结当前屏幕");
+                    ToggleScreenFreeze();
+                })
+            ]),
+            FluentTrayMenuItem.Separator(),
+            FluentTrayMenuItem.Action("InkGlide 设置", FluentIcons.SettingsRegular, () =>
+            {
+                DebugConsoleService.WriteLog(LogLevel.Information, "Tray", "点击托盘菜单：InkGlide 设置");
+                ShowSettingsWindow();
+            }),
+            FluentTrayMenuItem.SubMenu("更多操作", FluentIcons.MoreHorizontalRegular,
+            [
+                FluentTrayMenuItem.Action("打开配置数据目录", FluentIcons.FolderOpenRegular, () =>
+                {
+                    DebugConsoleService.WriteLog(LogLevel.Information, "Tray", "点击托盘菜单：打开配置数据目录");
+                    try
+                    {
+                        Process.Start(new ProcessStartInfo { FileName = Paths.DataDirectory, UseShellExecute = true });
+                    }
+                    catch
+                    {
+                        // 忽略资源管理器拉起异常。
+                    }
+                }),
+                FluentTrayMenuItem.Action("重新打开欢迎向导", FluentIcons.CompassNorthwestRegular, () =>
+                {
+                    DebugConsoleService.WriteLog(LogLevel.Information, "Tray", "点击托盘菜单：重新打开欢迎向导");
+                    ShowOobeWindow();
+                }),
+                FluentTrayMenuItem.Separator(),
+                FluentTrayMenuItem.Toggle("开机自启", isAutoStartEnabled, () =>
+                {
+                    var nextEnabled = !isAutoStartEnabled;
+                    DebugConsoleService.WriteLog(LogLevel.Information, "Tray", $"点击托盘菜单：开机自启 -> {(nextEnabled ? "开" : "关")}");
+                    settings.AutoStartMode = nextEnabled ? AutoStartMode.FollowHostOrSelf : AutoStartMode.Disabled;
+                    _ = SettingsService.SaveAsync(settings, ["general.autoStartMode"]);
+                })
+            ]),
+            FluentTrayMenuItem.Separator(),
+            FluentTrayMenuItem.Action("重启", FluentIcons.ArrowResetRegular, () =>
+            {
+                DebugConsoleService.WriteLog(LogLevel.Information, "Tray", "点击托盘菜单：重启");
+                RestartApplication();
+            }),
+            FluentTrayMenuItem.Action("退出", FluentIcons.PowerRegular, () =>
+            {
+                DebugConsoleService.WriteLog(LogLevel.Information, "Tray", "点击托盘菜单：退出");
+                ShutdownApplication();
+            })
         };
-        return item;
+
+        _trayMenuSession.ShowRoot(items, anchorRect, cursorPx);
     }
 
     private void OnDesktopExit(object? sender, ControlledApplicationLifetimeExitEventArgs e)
@@ -1845,6 +1851,7 @@ public sealed partial class App : Application
         }
 
         Notifications.Dispose();
+        _trayMenuSession?.CloseAll();
         _trayIcon?.Dispose();
         GlobalHotkeys.Dispose();
         DrawpadBlocker.Dispose();

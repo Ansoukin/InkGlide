@@ -12,11 +12,27 @@
         SizeToContent="WidthAndHeight">
     <Border x:Name="CapsuleBorder"
             CornerRadius="12"
-            Padding="7,6"
+            Padding="6,6,7,6"
             Margin="8"
             BorderThickness="1"
-            BoxShadow="0 6 20 0 #34000000"
-            PointerPressed="OnDragPointerPressed">
-        <StackPanel x:Name="ButtonsHost" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" />
+            BoxShadow="0 6 20 0 #34000000">
+        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+            <Border x:Name="DragGripArea"
+                    Width="14"
+                    Height="32"
+                    Background="Transparent"
+                    Cursor="SizeAll"
+                    ToolTip.Tip="按住拖动悬浮条"
+                    VerticalAlignment="Center">
+                <UniformGrid x:Name="DragGripDots"
+                             Rows="3"
+                             Columns="2"
+                             Width="8"
+                             Height="14"
+                             HorizontalAlignment="Center"
+                             VerticalAlignment="Center" />
+            </Border>
+            <StackPanel x:Name="ButtonsHost" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" />
+        </StackPanel>
     </Border>
 </Window>

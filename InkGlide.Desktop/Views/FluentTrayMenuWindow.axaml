@@ -1,0 +1,42 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="InkGlide.Desktop.Views.FluentTrayMenuWindow"
+        Title="InkGlide"
+        WindowDecorations="None"
+        CanResize="False"
+        ShowInTaskbar="False"
+        Topmost="True"
+        SizeToContent="Manual"
+        TransparencyLevelHint="Transparent"
+        Background="Transparent">
+    <Panel x:Name="RootShadowHost" Background="Transparent" PointerPressed="OnRootBackgroundPointerPressed">
+        <Grid x:Name="CardStage" Margin="16" HorizontalAlignment="Left" VerticalAlignment="Top">
+            <!-- 阴影层仅使用 ScaleY 变换，避免展开动画期间重复光栅化 BoxShadow -->
+            <Border x:Name="ShadowUnderlay"
+                    Margin="1"
+                    CornerRadius="8"
+                    IsHitTestVisible="False" />
+
+            <!-- 内容层保持固定尺寸，通过圆角 Clip 与条目 TranslateY 驱动展开动画以避开布局重排 -->
+            <Panel x:Name="MenuCardContentLayer">
+                <Border x:Name="FallbackSurfaceFill"
+                        CornerRadius="8"
+                        IsHitTestVisible="False" />
+                <Image x:Name="BackdropImage"
+                       Stretch="Fill"
+                       IsHitTestVisible="False" />
+                <Border x:Name="ItemsContentHost"
+                        Padding="5,5">
+                    <StackPanel x:Name="ItemsHost" Spacing="2" />
+                </Border>
+            </Panel>
+
+            <!-- 独立描边层，随展开高度同步更新边界 -->
+            <Border x:Name="ChromeOuterBorder"
+                    CornerRadius="8"
+                    BorderThickness="1"
+                    Background="Transparent"
+                    IsHitTestVisible="False" />
+        </Grid>
+    </Panel>
+</Window>

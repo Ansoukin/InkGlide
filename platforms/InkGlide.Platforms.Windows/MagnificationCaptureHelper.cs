@@ -193,6 +193,16 @@ public static class MagnificationCaptureHelper
         return CaptureViaGdi(left, top, w, h);
     }
 
+    /// <summary>
+    /// 直接通过 GDI BitBlt 快速抓取指定虚拟桌面像素区域，适用于弹出窗口显现前的离线背景采样。
+    /// </summary>
+    public static CapturedScreenFrame CaptureRegionFastGdi(int left, int top, int width, int height)
+    {
+        var w = Math.Max(1, width);
+        var h = Math.Max(1, height);
+        return CaptureViaGdi(left, top, w, h);
+    }
+
     private static bool TryCaptureViaMagnification(
         int left,
         int top,
