@@ -18,6 +18,18 @@ public sealed class InkGlideSettings
         "whiteboard", "booth", "frandom", "toggleClassicBar"
     ];
 
+    public static readonly IReadOnlyList<string> DefaultDashboardCardIds =
+    [
+        "quick_toolbar",
+        "quick_ppt",
+        "teaching_hub",
+        "render_health",
+        "linkage_status",
+        "frandom_summary",
+        "toolbar_preset",
+        "classroom_activity"
+    ];
+
     public static readonly IReadOnlyList<string> DefaultColorPalette =
     [
         "#FF1E1E1E", "#FFFFFFFF", "#FFE53935", "#FF1E88E5",
@@ -33,6 +45,9 @@ public sealed class InkGlideSettings
 
     [JsonPropertyName("general.oobeCompleted")]
     public bool OobeCompleted { get; set; }
+
+    [JsonPropertyName("general.dashboardCardIds")]
+    public List<string> DashboardCardIds { get; set; } = [.. DefaultDashboardCardIds];
 
     // 常规
     [JsonPropertyName("general.autoStartMode")]
@@ -734,6 +749,22 @@ public sealed class InkGlideSettings
     [JsonPropertyName("window.overrideDiagonalInches")]
     public double? OverrideDiagonalInches { get; set; }
 
+    // 账户与本地终端资料
+    [JsonPropertyName("account.mode")]
+    public string AccountMode { get; set; } = "local";
+
+    [JsonPropertyName("account.uid")]
+    public string AccountUid { get; set; } = string.Empty;
+
+    [JsonPropertyName("account.username")]
+    public string AccountUsername { get; set; } = "本地教室终端";
+
+    [JsonPropertyName("account.signature")]
+    public string AccountSignature { get; set; } = string.Empty;
+
+    [JsonPropertyName("account.avatarPath")]
+    public string AccountAvatarPath { get; set; } = string.Empty;
+
     // 快捷键
     [JsonPropertyName("hotkeys.globalEnabled")]
     public bool HotkeysGlobalEnabled { get; set; } = true;
@@ -861,6 +892,19 @@ public sealed class InkGlideSettings
             CustomColorPalette = [.. DefaultColorPalette];
         }
 
+        if (DashboardCardIds is null)
+        {
+            DashboardCardIds = [.. DefaultDashboardCardIds];
+        }
+        else
+        {
+            var validSet = DefaultDashboardCardIds.ToHashSet(StringComparer.Ordinal);
+            DashboardCardIds = DashboardCardIds
+                .Where(id => !string.IsNullOrWhiteSpace(id) && validSet.Contains(id))
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+        }
+
         PalmAreaThresholdMm2 = Math.Clamp(PalmAreaThresholdMm2, 150.0, 1500.0);
         TwoFingerPanZoom = TwoFingerTranslateEnabled || TwoFingerZoomEnabled || TwoFingerRotateEnabled;
         ShapeHoldDelayMs = Math.Clamp(ShapeHoldDelayMs, 200, 800);
@@ -871,5 +915,37 @@ public sealed class InkGlideSettings
         FRandomAnimationStyle = Math.Clamp(FRandomAnimationStyle, 0, 3);
         FRandomNumberRangeMin = Math.Clamp(FRandomNumberRangeMin, 0, 99999);
         FRandomNumberRangeMax = Math.Clamp(FRandomNumberRangeMax, Math.Max(FRandomNumberRangeMin + 1, 1), 100000);
+
+        AccountMode = string.Equals(AccountMode, "cloud", StringComparison.OrdinalIgnoreCase) ? "cloud" : "local";
+        if (string.IsNullOrWhiteSpace(AccountUid))
+        {
+            AccountUid = GenerateDefaultAccountUid();
+        }
+        else
+        {
+            var trimmedUid = AccountUid.Trim();
+            AccountUid = trimmedUid.Length > 24 ? trimmedUid[..24] : trimmedUid;
+        }
+
+        if (string.IsNullOrWhiteSpace(AccountUsername))
+        {
+            AccountUsername = "本地教室终端";
+        }
+        else
+        {
+            var trimmedName = AccountUsername.Trim();
+            AccountUsername = trimmedName.Length > 24 ? trimmedName[..24] : trimmedName;
+        }
+
+        AccountSignature = (AccountSignature ?? string.Empty).Trim();
+        if (AccountSignature.Length > 48)
+        {
+            AccountSignature = AccountSignature[..48];
+        }
+
+        AccountAvatarPath = (AccountAvatarPath ?? string.Empty).Trim();
     }
+
+    public static string GenerateDefaultAccountUid() =>
+        $"10{Random.Shared.Next(100000, 999999)}";
 }

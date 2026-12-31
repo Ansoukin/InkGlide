@@ -55,6 +55,7 @@ public sealed partial class App : Application
     public FRandomAudioService FRandomAudio { get; private set; } = null!;
     public FRandomCoordinatorService FRandomCoordinator { get; private set; } = null!;
     public ClassroomTimerService TimerService { get; private set; } = null!;
+    public ClassroomUsageStatisticsService UsageStats { get; private set; } = null!;
     public PptLinkCoordinator PptCoordinator { get; private set; } = null!;
     public PptPlaybackHistoryStore PptPlaybackHistory { get; private set; } = null!;
     public DrawpadBlockerService DrawpadBlocker { get; private set; } = null!;
@@ -80,6 +81,15 @@ public sealed partial class App : Application
     private FRandomMiniFloatWindow? _frandomMiniFloat;
     private TimerMainWindow? _timerMainWindow;
     private TimerMiniWindow? _timerMiniWindow;
+    private Timer? _usageSamplingTimer;
+    private DateTimeOffset _lastClassroomInteractionUtc = DateTimeOffset.MinValue;
+    private int _knownFRandomHistoryCount;
+    private bool _lastTimerRunningState;
+    private bool _wasInHostClass;
+    private string? _lastInClassSubjectName;
+    private string? _lastInClassLessonKey;
+    private DateTimeOffset _overtimeWindowStartUtc = DateTimeOffset.MinValue;
+    private bool _overtimeSessionCountedForLastClass;
     private DevBuildWatermarkWindow? _devWatermarkWindow;
     private CrashWindow? _activeCrashWindow;
     private UiHangWatchdogService? _hangWatchdog;
@@ -295,6 +305,30 @@ public sealed partial class App : Application
         FRandomAudio = new FRandomAudioService(Paths, SettingsService);
         FRandomCoordinator = new FRandomCoordinatorService(SettingsService, FabricBus, FRandomStore, FRandomSpeech, FRandomAudio);
         TimerService = new ClassroomTimerService();
+        UsageStats = new ClassroomUsageStatisticsService(Paths, ResolveCurrentLessonContext);
+        UsageStats.MergeHistoricalRollCalls(FRandomStore.History.Select(h => h.TimestampUtc));
+        _knownFRandomHistoryCount = FRandomStore.History.Count;
+        FRandomStore.DataChanged += () =>
+        {
+            var nextCount = FRandomStore.History.Count;
+            if (nextCount > _knownFRandomHistoryCount)
+            {
+                UsageStats.RecordRollCall(nextCount - _knownFRandomHistoryCount);
+                MarkClassroomInteraction();
+            }
+            _knownFRandomHistoryCount = nextCount;
+        };
+        TimerService.StateChanged += () =>
+        {
+            var running = TimerService.IsRunning;
+            if (running && !_lastTimerRunningState)
+            {
+                UsageStats.RecordTimerStarted();
+                MarkClassroomInteraction();
+            }
+            _lastTimerRunningState = running;
+        };
+        _usageSamplingTimer = new Timer(_ => SampleClassroomUsageTick(), null, TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(15));
 
         // 三级零插件 PPT/WPS 协调器：联机时优先通过 Fabric Bus 复用宿主前台窗口探测，离线自动退回本地 Win32
         PptPlaybackHistory = new PptPlaybackHistoryStore(Paths.DataDirectory);
@@ -303,9 +337,19 @@ public sealed partial class App : Application
             TryQueryHostForegroundEvidence);
         PptCoordinator.PresentationOpened += OnPptPresentationOpened;
         PptCoordinator.PresentationClosed += OnPptPresentationClosed;
-        PptCoordinator.SlideshowEntered += OnPptSlideshowEntered;
+        PptCoordinator.SlideshowEntered += state =>
+        {
+            UsageStats.RecordPptSlideshowEntered();
+            MarkClassroomInteraction();
+            OnPptSlideshowEntered(state);
+        };
         PptCoordinator.SlideshowExited += OnPptSlideshowExited;
-        PptCoordinator.SlideChanged += OnPptSlideChanged;
+        PptCoordinator.SlideChanged += state =>
+        {
+            UsageStats.RecordPptSlideFlipped();
+            MarkClassroomInteraction();
+            OnPptSlideChanged(state);
+        };
         PptCoordinator.StateUpdated += OnPptStateUpdated;
 
         DrawpadBlocker = new DrawpadBlockerService(LoggerFactory.CreateLogger<DrawpadBlockerService>());
@@ -445,11 +489,90 @@ public sealed partial class App : Application
         {
             _annotationWindow = new AnnotationCanvasWindow();
             _annotationWindow.DrawingStarted += () => _toolbarWindow?.HandleAutoCollapseTrigger(isDrawing: true, isErasing: false);
-            _annotationWindow.ErasingStarted += () => _toolbarWindow?.HandleAutoCollapseTrigger(isDrawing: false, isErasing: true);
+            _annotationWindow.ErasingStarted += () =>
+            {
+                UsageStats.RecordEraserUsed();
+                MarkClassroomInteraction();
+                _toolbarWindow?.HandleAutoCollapseTrigger(isDrawing: false, isErasing: true);
+            };
             _annotationWindow.ToolAutoSwitched += _ => _toolbarWindow?.RefreshActiveToolVisuals();
+            _annotationWindow.Session.StrokeCommitted += isSnapped =>
+            {
+                UsageStats.RecordStroke(isWhiteboard: false, isSnappedShape: isSnapped);
+                MarkClassroomInteraction();
+            };
             _annotationWindow.ShowZeroFlash();
         }
         return _annotationWindow;
+    }
+
+    public void MarkClassroomInteraction() => _lastClassroomInteractionUtc = DateTimeOffset.UtcNow;
+
+    private LessonContextInfo ResolveCurrentLessonContext()
+    {
+        var lessons = FabricBus?.LatestLessons;
+        if (FabricBus is { IsConnected: true } && lessons is not null)
+        {
+            if (!string.IsNullOrWhiteSpace(lessons.CurrentSubjectName))
+            {
+                var subject = lessons.CurrentSubjectName.Trim();
+                var endSlot = lessons.CurrentStateEndUtc?.ToLocalTime().ToString("HHmm") ?? "slot";
+                return new LessonContextInfo($"host:{subject}:{endSlot}", subject, true);
+            }
+
+            if (lessons.CurrentState == 2)
+            {
+                return new LessonContextInfo("host:break", "课间自习", true);
+            }
+        }
+
+        return new LessonContextInfo("local:free", "日常自由授课", false);
+    }
+
+    private void SampleClassroomUsageTick()
+    {
+        try
+        {
+            UsageStats.RecordAppUptimeTick(15);
+
+            var recentInteraction = (DateTimeOffset.UtcNow - _lastClassroomInteractionUtc).TotalSeconds <= 20;
+            var isClassroomSceneActive = recentInteraction ||
+                                         IsWhiteboardRunning ||
+                                         IsBoothRunning ||
+                                         PptCoordinator.IsSlideshowActive ||
+                                         TimerService.IsRunning;
+            if (!isClassroomSceneActive)
+            {
+                return;
+            }
+
+            var snap = PerformanceTelemetry.GetSnapshot(SettingsService.Current.PerformanceCanvasFps);
+            UsageStats.RecordActiveSample(15, snap.AverageRenderFps, snap.LoadPercent);
+
+            // 下课后 15 分钟内仍持续板书/批注/放映时，判定为拖堂并归入刚刚下课的对应学科
+            var currentLessonState = FabricBus?.LatestLessons?.CurrentState ?? 0;
+            if (FabricBus is { IsConnected: true } &&
+                currentLessonState != 1 &&
+                !string.IsNullOrWhiteSpace(_lastInClassSubjectName) &&
+                _overtimeWindowStartUtc != DateTimeOffset.MinValue)
+            {
+                var elapsedSinceBell = (DateTimeOffset.UtcNow - _overtimeWindowStartUtc).TotalMinutes;
+                if (elapsedSinceBell is >= 0 and <= 15.0)
+                {
+                    var isNewEvent = !_overtimeSessionCountedForLastClass;
+                    _overtimeSessionCountedForLastClass = true;
+                    UsageStats.RecordOvertimeSample(15, _lastInClassSubjectName, _lastInClassLessonKey ?? string.Empty, isNewEvent);
+                }
+                else if (elapsedSinceBell > 15.0)
+                {
+                    _overtimeWindowStartUtc = DateTimeOffset.MinValue;
+                }
+            }
+        }
+        catch
+        {
+            // 忽略退出竞态下的统计采样异常。
+        }
     }
 
     public void SwitchDesktopTool(CanvasWorkTool tool)
@@ -509,6 +632,33 @@ public sealed partial class App : Application
     }
 
     public bool IsScreenFrozen => _annotationWindow?.IsScreenFrozen ?? false;
+    public bool IsToolbarExpandedOnDesktop =>
+        _toolbarWindow is { IsVisible: true } tb && (tb.IsEffectiveRadialMode || !tb.IsClassicFolded);
+    public bool IsWhiteboardRunning => _whiteboardWindow is { IsVisible: true, IsBoothMode: false };
+    public bool IsBoothRunning => _whiteboardWindow is { IsVisible: true, IsBoothMode: true };
+    public bool IsFRandomRunning => _frandomMainWindow is { IsVisible: true };
+    public bool IsTimerRunning => _timerMainWindow is { IsVisible: true } || _timerMiniWindow is { IsVisible: true } || TimerService.IsRunning;
+
+    public void SetToolbarDesktopExpanded(bool expanded)
+    {
+        if (expanded)
+        {
+            EnsureToolbarWindow(startFolded: false);
+            return;
+        }
+
+        if (_toolbarWindow is { IsVisible: true })
+        {
+            if (_toolbarWindow.IsEffectiveRadialMode)
+            {
+                _toolbarWindow.Hide();
+            }
+            else
+            {
+                _toolbarWindow.SetFolded(true);
+            }
+        }
+    }
 
     public void UndoDesktopAnnotation()
     {
@@ -529,6 +679,8 @@ public sealed partial class App : Application
         var canvas = EnsureAnnotationWindow();
         canvas.Session.ClearCurrentPage(SettingsService.Current.ClearKeepsInsertedImages);
         canvas.RequestImmediateRepaint();
+        UsageStats.RecordScreenCleared();
+        MarkClassroomInteraction();
     }
 
     public void SaveDesktopAnnotationUInk()
@@ -583,6 +735,8 @@ public sealed partial class App : Application
     {
         EnsureWhiteboardWindow();
         WindowCoordinator.EnterFullscreenBoardScene();
+        UsageStats.RecordBoothOpened();
+        MarkClassroomInteraction();
         _whiteboardWindow!.ShowZeroFlash(startInBoothMode: true);
     }
 
@@ -603,6 +757,11 @@ public sealed partial class App : Application
         if (_whiteboardWindow is null)
         {
             _whiteboardWindow = new WhiteboardWindow();
+            _whiteboardWindow.Session.StrokeCommitted += isSnapped =>
+            {
+                UsageStats.RecordStroke(isWhiteboard: true, isSnappedShape: isSnapped);
+                MarkClassroomInteraction();
+            };
             _whiteboardWindow.ExitedToDesktop += () =>
             {
                 WindowCoordinator.ExitFullscreenBoardScene();
@@ -628,12 +787,16 @@ public sealed partial class App : Application
         var frame = MagnificationCaptureHelper.CapturePrimaryScreen(exclude);
         canvas.EnterScreenFreeze(frame);
         _toolbarWindow?.RefreshActiveToolVisuals();
+        UsageStats.RecordScreenFrozen();
+        MarkClassroomInteraction();
     }
 
     public void StartScreenCapture()
     {
         var exclude = CollectOwnWindowHandles();
         var frame = MagnificationCaptureHelper.CapturePrimaryScreen(exclude);
+        UsageStats.RecordScreenshotCaptured();
+        MarkClassroomInteraction();
         var captureWin = new ScreenRegionCaptureWindow(frame);
         captureWin.InsertToWhiteboardRequested += (png, w, h) =>
         {
@@ -1354,6 +1517,7 @@ public sealed partial class App : Application
                 LocalizationService.ApplyLanguage(snapshot.Appearance.LanguageCode);
             }
 
+            TrackHostLessonOvertimeTransition(snapshot.Lessons);
             _annotationWindow?.Session.SetCurrentSubject(snapshot.Lessons.CurrentSubjectName);
             _whiteboardWindow?.Session.SetCurrentSubject(snapshot.Lessons.CurrentSubjectName);
         });
@@ -1380,9 +1544,32 @@ public sealed partial class App : Application
     {
         Dispatcher.UIThread.Post(() =>
         {
+            TrackHostLessonOvertimeTransition(lessons);
             _annotationWindow?.Session.SetCurrentSubject(lessons.CurrentSubjectName);
             _whiteboardWindow?.Session.SetCurrentSubject(lessons.CurrentSubjectName);
         });
+    }
+
+    private void TrackHostLessonOvertimeTransition(SuiteLessonsSnapshot lessons)
+    {
+        if (lessons.CurrentState == 1 && !string.IsNullOrWhiteSpace(lessons.CurrentSubjectName))
+        {
+            var subject = lessons.CurrentSubjectName.Trim();
+            var endSlot = lessons.CurrentStateEndUtc?.ToLocalTime().ToString("HHmm") ?? "slot";
+            _lastInClassSubjectName = subject;
+            _lastInClassLessonKey = $"host:{subject}:{endSlot}";
+            _wasInHostClass = true;
+            _overtimeWindowStartUtc = DateTimeOffset.MinValue;
+            _overtimeSessionCountedForLastClass = false;
+            return;
+        }
+
+        if (_wasInHostClass && lessons.CurrentState is 0 or 2)
+        {
+            _wasInHostClass = false;
+            _overtimeWindowStartUtc = DateTimeOffset.UtcNow;
+            _overtimeSessionCountedForLastClass = false;
+        }
     }
 
     private void ApplyHostAppearance(SuiteAppearanceSnapshot appearance)
@@ -1851,6 +2038,9 @@ public sealed partial class App : Application
         }
 
         Notifications.Dispose();
+        _usageSamplingTimer?.Dispose();
+        _usageSamplingTimer = null;
+        UsageStats?.Dispose();
         _trayMenuSession?.CloseAll();
         _trayIcon?.Dispose();
         GlobalHotkeys.Dispose();

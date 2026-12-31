@@ -1132,6 +1132,8 @@ public sealed partial class WhiteboardWindow : Window
         var curBg = _whiteboardSession.CurrentPage.Background;
         var curGrid = _whiteboardSession.CurrentPage.Grid;
         _whiteboardSession.AddPage();
+        App.CurrentApp.UsageStats.RecordWhiteboardPageAdded();
+        App.CurrentApp.MarkClassroomInteraction();
         _whiteboardSession.CurrentPage.Background = curBg;
         _whiteboardSession.CurrentPage.Grid = curGrid;
     }
@@ -1184,6 +1186,8 @@ public sealed partial class WhiteboardWindow : Window
         }
 
         TriggerShutterFlash();
+        App.CurrentApp.UsageStats.RecordBoothPhotoCaptured();
+        App.CurrentApp.MarkClassroomInteraction();
         ShowToast($"已拍摄第 {_booth.PhotoPages.Count} 张试卷照片");
     }
 

@@ -16,6 +16,7 @@ using FluentAvalonia.UI.Controls;
 using FluentAvalonia.UI.Windowing;
 using InkGlide.Core.Models;
 using InkGlide.Core.Suite;
+using InkGlide.Desktop.Controls;
 using InkGlide.Desktop.Services;
 using InkGlide.Desktop.Settings;
 using InkGlide.Platforms.Windows;
@@ -27,18 +28,61 @@ public sealed partial class SettingsWindow : FAAppWindow
 {
     public const string WindowId = "inkglide.settings";
 
-    private readonly Dictionary<string, FANavigationViewItem> _navItemsById = new(StringComparer.OrdinalIgnoreCase);
+    private const double SidebarCompactWidth = 60;
+    private const double SidebarDefaultExpandedWidth = 244;
+    private const double SidebarMinExpandedWidth = 192;
+    private const double SidebarMaxExpandedWidth = 300;
+    private const double SidebarCollapseThreshold = 132;
+    private const double AutoCollapseWindowWidth = 920;
+    private const double AutoExpandWindowWidth = 980;
+
+    private sealed record RouteState(string PageId, string? SubPageId);
+
+    private sealed record NavButtonEntry(
+        string PageId,
+        string Title,
+        string IconGlyph,
+        Color LightIconColor,
+        Color DarkIconColor,
+        Button Button,
+        Border IndicatorBar,
+        TextBlock IconText,
+        TextBlock LabelText);
+
+    private readonly Dictionary<string, NavButtonEntry> _navEntriesById = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Stack<RouteState> _navigationBackStack = new();
+    private Bitmap? _sidebarAvatarBitmap;
     private readonly DispatcherTimer _telemetryTimer;
 
     private string _currentPageId = "overview";
-    private int _currentSubTabIndex;
+    private string? _currentSubPageId;
+    private bool _userPinnedTopmost;
+    private bool _elevateAboveCanvas;
+    private bool _isDashboardEditMode;
+    private bool _themeRefreshPending;
     private string _onlineChangelogStatus = "尚未拉取在线更新日志。点击「检查在线更新日志」实时获取。";
+
+    // 侧栏自动伸缩与分界线拖拽状态
+    private bool _isSidebarCompact;
+    private bool _hasManualSidebarOverride;
+    private double _preferredExpandedSidebarWidth = SidebarDefaultExpandedWidth;
+    private bool _isDraggingSplitter;
+    private double _splitterDragStartScreenX;
+    private double _splitterDragStartWidth;
+
+    // 实时遥测控件引用
+    private SegmentedDialControl? _dashboardHealthDial;
+    private TextBlock? _dashboardHealthFpsText;
+    private TextBlock? _dashboardHealthSummaryText;
+    private SegmentedDialControl? _perfHealthDial;
     private TextBlock? _perfLoadText;
     private TextBlock? _perfBadgeText;
     private TextBlock? _perfFpsText;
     private TextBlock? _perfSummaryText;
 
     private InkGlideSettings CurrentSettings => App.CurrentApp.SettingsService.Current;
+
+    private bool IsDarkTheme => ResolveEffectiveThemeVariant() == ThemeVariant.Dark;
 
     public SettingsWindow() : this(null)
     {
@@ -48,22 +92,18 @@ public sealed partial class SettingsWindow : FAAppWindow
     {
         InitializeComponent();
         TitleBar.ExtendsContentIntoTitleBar = true;
-        TitleBar.Height = 48;
+        TitleBar.Height = 44;
 
         TrySetWindowIcon();
-        VersionBadgeText.Text = InkGlideBuildInfo.DisplayVersion;
 
+        BackButton.Content = CreateIconText(FluentIcons.ArrowLeftRegular, 14);
         SearchBoxIcon.FontFamily = SuiteUiResources.FluentIconsFontFamily;
         SearchBoxIcon.Text = FluentIcons.SearchRegular;
+        CompactSearchButton.Content = CreateIconText(FluentIcons.SearchRegular, 16);
+        MoreActionsButton.Content = CreateIconText(FluentIcons.MoreHorizontalRegular, 16);
 
-        MoreActionsButton.Content = new TextBlock
-        {
-            Text = FluentIcons.MoreHorizontalRegular,
-            FontFamily = SuiteUiResources.FluentIconsFontFamily,
-            FontSize = 16,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center
-        };
+        AccountAvatarIcon.FontFamily = SuiteUiResources.FluentIconsFontFamily;
+        AccountAvatarIcon.Text = FluentIcons.PersonFilled;
 
 #if DEBUG
         MenuDebugDiag.IsVisible = true;
@@ -71,28 +111,181 @@ public sealed partial class SettingsWindow : FAAppWindow
         MenuTestHang.IsVisible = true;
 #endif
 
-        BuildHierarchicalNavigation();
+        BuildSidebarNavigation();
+        ApplySurfaceTheme();
+        UpdatePinButtonVisual();
         UpdateThemeToggleIcon();
+        UpdateAccountCardVisual();
+        ApplySidebarLayout(compact: false, width: SidebarDefaultExpandedWidth);
 
+        SizeChanged += OnWindowSizeChanged;
         ActualThemeVariantChanged += OnWindowThemeVariantChanged;
         App.CurrentApp.ActualThemeVariantChanged += OnAppThemeVariantChanged;
         App.CurrentApp.FabricBus.ConnectionStateChanged += OnFabricBusConnectionStateChanged;
         App.CurrentApp.FabricBus.HostAppearanceChanged += OnHostAppearanceSynced;
+        App.CurrentApp.FRandomStore.DataChanged += OnFRandomDataChanged;
+        App.CurrentApp.UsageStats.StatisticsChanged += OnUsageStatisticsChanged;
 
         _telemetryTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-        _telemetryTimer.Tick += (_, _) => RefreshPerformanceCardIfActive();
+        _telemetryTimer.Tick += (_, _) => RefreshLiveTelemetryWidgets();
         _telemetryTimer.Start();
+
         Closed += async (_, _) =>
         {
+            StopDashboardWiggleLoop();
             _telemetryTimer.Stop();
+            _sidebarAvatarBitmap?.Dispose();
+            _sidebarAvatarBitmap = null;
+            DisposeAccountPageAvatar();
+            SizeChanged -= OnWindowSizeChanged;
             ActualThemeVariantChanged -= OnWindowThemeVariantChanged;
             App.CurrentApp.ActualThemeVariantChanged -= OnAppThemeVariantChanged;
             App.CurrentApp.FabricBus.ConnectionStateChanged -= OnFabricBusConnectionStateChanged;
             App.CurrentApp.FabricBus.HostAppearanceChanged -= OnHostAppearanceSynced;
+            App.CurrentApp.FRandomStore.DataChanged -= OnFRandomDataChanged;
+            App.CurrentApp.UsageStats.StatisticsChanged -= OnUsageStatisticsChanged;
             await App.CurrentApp.ZOrderManager.UnregisterAsync(WindowId);
         };
 
-        NavigateToPage(string.IsNullOrWhiteSpace(initialPageId) ? "overview" : initialPageId);
+        var resolved = ResolveRoute(initialPageId);
+        NavigateToRoute(resolved.PageId, resolved.SubPageId, recordHistory: false);
+    }
+
+    private void OnWindowSizeChanged(object? sender, SizeChangedEventArgs e)
+    {
+        if (_isDraggingSplitter || _hasManualSidebarOverride)
+        {
+            return;
+        }
+
+        if (!_isSidebarCompact && e.NewSize.Width < AutoCollapseWindowWidth)
+        {
+            ApplySidebarLayout(compact: true, width: SidebarCompactWidth);
+        }
+        else if (_isSidebarCompact && e.NewSize.Width >= AutoExpandWindowWidth)
+        {
+            ApplySidebarLayout(compact: false, width: _preferredExpandedSidebarWidth);
+        }
+    }
+
+    private void ApplySidebarLayout(bool compact, double width)
+    {
+        _isSidebarCompact = compact;
+        SidebarHost.Width = compact ? SidebarCompactWidth : Math.Clamp(width, SidebarMinExpandedWidth, SidebarMaxExpandedWidth);
+
+        AccountTextPanel.IsVisible = !compact;
+        AccountCardButton.Padding = compact ? new Thickness(2, 4) : new Thickness(6, 6);
+        AccountCardButton.HorizontalContentAlignment = compact ? HorizontalAlignment.Center : HorizontalAlignment.Stretch;
+        ToolTip.SetTip(AccountCardButton, compact ? "本地教室终端 · ASKCLOUD 问云" : null);
+
+        GlobalSearchBox.IsVisible = !compact;
+        CompactSearchButton.IsVisible = compact;
+        if (compact)
+        {
+            SearchResultsOverlay.IsVisible = false;
+        }
+
+        foreach (var entry in _navEntriesById.Values)
+        {
+            entry.LabelText.IsVisible = !compact;
+            entry.Button.Padding = compact ? new Thickness(0, 8) : new Thickness(10, 8);
+            ToolTip.SetTip(entry.Button, compact ? entry.Title : null);
+        }
+    }
+
+    private void OnCompactSearchClick(object? sender, RoutedEventArgs e)
+    {
+        _hasManualSidebarOverride = true;
+        ApplySidebarLayout(compact: false, width: _preferredExpandedSidebarWidth);
+        Dispatcher.UIThread.Post(() => GlobalSearchBox.Focus(), DispatcherPriority.Input);
+    }
+
+    // 分界线悬停与拖拽展开/收缩交互
+
+    private void OnSplitterPointerEntered(object? sender, PointerEventArgs e)
+    {
+        SplitterIndicatorPill.Background = ResolveAccentBrush();
+        SplitterIndicatorPill.Opacity = 0.65;
+    }
+
+    private void OnSplitterPointerExited(object? sender, PointerEventArgs e)
+    {
+        if (!_isDraggingSplitter)
+        {
+            SplitterIndicatorPill.Opacity = 0;
+        }
+    }
+
+    private void OnSplitterPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(SidebarSplitter).Properties.IsLeftButtonPressed)
+        {
+            return;
+        }
+
+        _isDraggingSplitter = true;
+        _splitterDragStartScreenX = e.GetPosition(this).X;
+        _splitterDragStartWidth = SidebarHost.Width;
+        SplitterIndicatorPill.Background = ResolveAccentBrush();
+        SplitterIndicatorPill.Opacity = 1.0;
+        e.Pointer.Capture(SidebarSplitter);
+        e.Handled = true;
+    }
+
+    private void OnSplitterPointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_isDraggingSplitter)
+        {
+            return;
+        }
+
+        var deltaX = e.GetPosition(this).X - _splitterDragStartScreenX;
+        var rawWidth = _splitterDragStartWidth + deltaX;
+        _hasManualSidebarOverride = true;
+
+        if (rawWidth < SidebarCollapseThreshold)
+        {
+            if (!_isSidebarCompact)
+            {
+                ApplySidebarLayout(compact: true, width: SidebarCompactWidth);
+            }
+        }
+        else
+        {
+            var clamped = Math.Clamp(rawWidth, SidebarMinExpandedWidth, SidebarMaxExpandedWidth);
+            _preferredExpandedSidebarWidth = clamped;
+            ApplySidebarLayout(compact: false, width: clamped);
+        }
+    }
+
+    private void OnSplitterPointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!_isDraggingSplitter)
+        {
+            return;
+        }
+
+        _isDraggingSplitter = false;
+        if (ReferenceEquals(e.Pointer.Captured, SidebarSplitter))
+        {
+            e.Pointer.Capture(null);
+        }
+
+        SplitterIndicatorPill.Opacity = SidebarSplitter.IsPointerOver ? 0.65 : 0;
+        e.Handled = true;
+    }
+
+    private void OnSplitterDoubleTapped(object? sender, TappedEventArgs e)
+    {
+        _hasManualSidebarOverride = true;
+        if (_isSidebarCompact)
+        {
+            ApplySidebarLayout(compact: false, width: _preferredExpandedSidebarWidth);
+        }
+        else
+        {
+            ApplySidebarLayout(compact: true, width: SidebarCompactWidth);
+        }
     }
 
     private void OnWindowThemeVariantChanged(object? sender, EventArgs e) => ScheduleThemeRefresh();
@@ -101,18 +294,39 @@ public sealed partial class SettingsWindow : FAAppWindow
 
     private void OnHostAppearanceSynced(SuiteAppearanceSnapshot appearance) => ScheduleThemeRefresh();
 
-    private void OnFabricBusConnectionStateChanged(SuiteClientConnectionState _)
+    private void OnFRandomDataChanged()
     {
         Dispatcher.UIThread.Post(() =>
         {
-            if (_currentPageId is "window" or "overview")
+            if (_currentPageId is "overview" or "statistics" or "tools" && !_isDashboardEditMode)
             {
                 RenderCurrentPage();
             }
         });
     }
 
-    private bool _themeRefreshPending;
+    private void OnUsageStatisticsChanged()
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_currentPageId is "overview" or "statistics" && !_isDashboardEditMode)
+            {
+                RenderCurrentPage();
+            }
+        });
+    }
+
+    private void OnFabricBusConnectionStateChanged(SuiteClientConnectionState _)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            UpdateAccountCardVisual();
+            if (_currentPageId is "window" or "overview" or "statistics")
+            {
+                RenderCurrentPage();
+            }
+        });
+    }
 
     private void ScheduleThemeRefresh()
     {
@@ -122,23 +336,37 @@ public sealed partial class SettingsWindow : FAAppWindow
         }
 
         _themeRefreshPending = true;
-        // 延迟到本轮主题资源树传播完成后再重建动态卡片，避免读到切换前的旧画刷。
+        // 延迟到本轮主题资源传播完成后再刷新动态画刷，避免读到旧主题值。
         Dispatcher.UIThread.Post(() =>
         {
             _themeRefreshPending = false;
+            ApplySurfaceTheme();
+            UpdatePinButtonVisual();
             UpdateThemeToggleIcon();
+            UpdateAccountCardVisual();
+            UpdateSidebarSelectionVisuals();
             RenderCurrentPage();
         }, DispatcherPriority.Background);
     }
 
+    private void ApplySurfaceTheme()
+    {
+        ContentSurfaceBorder.Background = ResolveContentCanvasBrush();
+        ContentSurfaceBorder.BorderBrush = ResolveCardStrokeBrush();
+        SplitterIndicatorPill.Background = ResolveAccentBrush();
+    }
+
     public void PresentWithContextZOrder(bool elevateAboveCanvas)
     {
+        _elevateAboveCanvas = elevateAboveCanvas;
+        var effectiveTopmost = elevateAboveCanvas || _userPinnedTopmost;
+
         if (WindowState == WindowState.Minimized)
         {
             WindowState = WindowState.Normal;
         }
 
-        Topmost = elevateAboveCanvas;
+        Topmost = effectiveTopmost;
         if (!IsVisible)
         {
             Show();
@@ -149,7 +377,7 @@ public sealed partial class SettingsWindow : FAAppWindow
             var handle = TryGetPlatformHandle()?.Handle ?? nint.Zero;
             if (handle == nint.Zero) return;
 
-            if (elevateAboveCanvas)
+            if (effectiveTopmost)
             {
                 await App.CurrentApp.ZOrderManager.RegisterAndShowZeroFlashAsync(
                     WindowId,
@@ -163,49 +391,118 @@ public sealed partial class SettingsWindow : FAAppWindow
                 await App.CurrentApp.ZOrderManager.UnregisterAsync(WindowId);
             }
 
-            var wasMinimized = Win32WindowHelper.BringToForegroundAndRestore(handle, elevateAboveCanvas);
+            var wasMinimized = Win32WindowHelper.BringToForegroundAndRestore(handle, effectiveTopmost);
             Activate();
             App.CurrentApp.WindowCoordinator.RestackAll();
             DebugConsoleService.WriteLog(
                 LogLevel.Information,
                 "Window",
-                $"唤起 InkGlide 设置窗口（页面={_currentPageId}, 置顶={elevateAboveCanvas}, 从最小化还原={wasMinimized}）");
+                $"唤起 InkGlide 设置窗口（页面={_currentPageId}/{_currentSubPageId ?? "root"}, 置顶={effectiveTopmost}, 从最小化还原={wasMinimized}）");
         }, DispatcherPriority.Loaded);
     }
 
     public void NavigateToPage(string pageId, int subTabIndex = 0)
     {
-        string pageTitle;
-        if (string.Equals(pageId, "overview", StringComparison.OrdinalIgnoreCase))
-        {
-            _currentPageId = "overview";
-            _currentSubTabIndex = 0;
-            pageTitle = "概览";
-        }
-        else
-        {
-            var page = SettingsNavigationCatalog.Pages
+        var resolved = ResolveRoute(pageId, subTabIndex);
+        NavigateToRoute(resolved.PageId, resolved.SubPageId, recordHistory: true);
+    }
+
+    private void NavigateToRoute(string pageId, string? subPageId = null, bool recordHistory = true)
+    {
+        var targetPage = string.Equals(pageId, "account", StringComparison.OrdinalIgnoreCase)
+            ? new SettingsNavigationCatalog.SettingsPageDescriptor("account", "账户与 ASKCLOUD 问云", "登录 ASKCLOUD 问云账号，或配置本机离线账户头像、UID 与显示名称", FluentIcons.PersonRegular, ["system", "statistics"])
+            : (SettingsNavigationCatalog.Pages
                 .FirstOrDefault(p => string.Equals(p.Id, pageId, StringComparison.OrdinalIgnoreCase))
-                ?? SettingsNavigationCatalog.Pages[0];
-            _currentPageId = page.Id;
-            _currentSubTabIndex = Math.Clamp(subTabIndex, 0, Math.Max(0, page.SubTabs.Length - 1));
-            pageTitle = page.Title;
+                ?? SettingsNavigationCatalog.Pages[0]);
+
+        var nextSub = string.IsNullOrWhiteSpace(subPageId) ? null : subPageId.Trim().ToLowerInvariant();
+
+        var isSameRoute = string.Equals(_currentPageId, targetPage.Id, StringComparison.OrdinalIgnoreCase) &&
+                          string.Equals(_currentSubPageId, nextSub, StringComparison.OrdinalIgnoreCase);
+
+        if (recordHistory && !isSameRoute)
+        {
+            _navigationBackStack.Push(new RouteState(_currentPageId, _currentSubPageId));
+        }
+
+        _currentPageId = targetPage.Id;
+        _currentSubPageId = nextSub;
+
+        if (!string.Equals(_currentPageId, "overview", StringComparison.OrdinalIgnoreCase))
+        {
+            _isDashboardEditMode = false;
+            StopDashboardWiggleLoop();
         }
 
         SearchResultsOverlay.IsVisible = false;
-
-        if (_navItemsById.TryGetValue(_currentPageId, out var navItem))
-        {
-            NavView.SelectedItem = navItem;
-        }
+        UpdateSidebarSelectionVisuals();
+        UpdateBackButtonState();
 
         DebugConsoleService.WriteLog(
             LogLevel.Information,
             "Navigation",
-            $"InkGlide 设置切换页面：{pageTitle} ({_currentPageId}, 子页 {_currentSubTabIndex})");
+            $"InkGlide 设置切换路由：{_currentPageId}" + (_currentSubPageId is null ? string.Empty : $"/{_currentSubPageId}"));
 
         RenderCurrentPage();
         ContentScrollViewer.Offset = Vector.Zero;
+    }
+
+    private static RouteState ResolveRoute(string? rawPageId, int subTabIndex = 0)
+    {
+        if (string.IsNullOrWhiteSpace(rawPageId))
+        {
+            return new RouteState("overview", null);
+        }
+
+        var normalized = rawPageId.Trim().ToLowerInvariant();
+        if (normalized.Contains('/', StringComparison.Ordinal))
+        {
+            var parts = normalized.Split('/', 2, StringSplitOptions.RemoveEmptyEntries);
+            return new RouteState(parts[0], parts.Length > 1 ? parts[1] : null);
+        }
+
+        return normalized switch
+        {
+            "overview" => new RouteState("overview", null),
+            "statistics" => new RouteState("statistics", null),
+            "appearance" => subTabIndex switch
+            {
+                1 => new RouteState("appearance", "toolbar-layout"),
+                2 => new RouteState("appearance", "whiteboard-look"),
+                _ => new RouteState("appearance", null)
+            },
+            "ink" => subTabIndex switch
+            {
+                1 => new RouteState("ink", "touch-eraser"),
+                2 or 3 => new RouteState("ink", "shapes-save"),
+                _ => new RouteState("ink", null)
+            },
+            "ppt" => subTabIndex == 1
+                ? new RouteState("ppt", "flip-bars")
+                : new RouteState("ppt", null),
+            "booth" => subTabIndex == 1
+                ? new RouteState("booth", "booth-layout")
+                : new RouteState("booth", null),
+            "tools" => subTabIndex == 1
+                ? new RouteState("tools", "hotkeys")
+                : new RouteState("tools", null),
+            "frandom" => new RouteState("tools", null),
+            "hotkeys" => new RouteState("tools", "hotkeys"),
+            "window" => subTabIndex == 1
+                ? new RouteState("window", "zorder-display")
+                : new RouteState("window", null),
+            "system" => new RouteState("system", null),
+            "general" => subTabIndex switch
+            {
+                1 => new RouteState("system", "security"),
+                2 => new RouteState("system", "shortcuts"),
+                _ => new RouteState("system", null)
+            },
+            "performance" => new RouteState("system", null),
+            "logs" => new RouteState("system", "logs-backup"),
+            "about" => new RouteState("about", null),
+            _ => new RouteState("overview", null)
+        };
     }
 
     private void TrySetWindowIcon()
@@ -221,198 +518,356 @@ public sealed partial class SettingsWindow : FAAppWindow
         }
     }
 
-    private void BuildHierarchicalNavigation()
+    private void BuildSidebarNavigation()
     {
-        NavView.MenuItems.Clear();
-        NavView.FooterMenuItems.Clear();
-        _navItemsById.Clear();
+        SidebarNavPanel.Children.Clear();
+        while (SidebarFooterPanel.Children.Count > 1)
+        {
+            SidebarFooterPanel.Children.RemoveAt(1);
+        }
+        _navEntriesById.Clear();
 
-        // 顶部首页：概览
-        var overviewItem = CreateNavLeaf("overview", "概览", FluentIcons.HomeRegular);
-        NavView.MenuItems.Add(overviewItem);
+        AddSidebarNavItem(SidebarNavPanel, "overview", "首页", FluentIcons.HomeFilled, "#FF0078D4", "#FF60CDFF");
+        AddSidebarNavItem(SidebarNavPanel, "statistics", "课堂统计", FluentIcons.DataPieFilled, "#FF0EA5E9", "#FF38BDF8");
 
-        // 分组 1：通用设置
-        var generalGroup = CreateNavGroup("通用设置", FluentIcons.SettingsRegular, expanded: true,
-        [
-            CreateNavLeaf("general", "常规", FluentIcons.OptionsRegular),
-            CreateNavLeaf("hotkeys", "快捷键", FluentIcons.KeyboardRegular),
-            CreateNavLeaf("performance", "性能", FluentIcons.GaugeRegular)
-        ]);
-        NavView.MenuItems.Add(generalGroup);
+        SidebarNavPanel.Children.Add(new Border
+        {
+            Height = 1,
+            Margin = new Thickness(8, 5, 8, 5),
+            Background = ResolveCardStrokeBrush()
+        });
 
-        // 分组 2：外观与交互
-        var appearanceGroup = CreateNavGroup("个性化设置", FluentIcons.ColorRegular, expanded: true,
-        [
-            CreateNavLeaf("appearance", "外观与悬浮栏", FluentIcons.TargetRegular),
-            CreateNavLeaf("window", "窗口与协同", FluentIcons.PlugConnectedRegular)
-        ]);
-        NavView.MenuItems.Add(appearanceGroup);
+        AddSidebarNavItem(SidebarNavPanel, "appearance", "外观与悬浮栏", FluentIcons.ColorFilled, "#FFD97706", "#FFFBBF24");
+        AddSidebarNavItem(SidebarNavPanel, "ink", "绘制与白板", FluentIcons.WhiteboardFilled, "#FF10B981", "#FF34D399");
+        AddSidebarNavItem(SidebarNavPanel, "ppt", "PPT 与放映", FluentIcons.SlideTextFilled, "#FFEA580C", "#FFFB923C");
+        AddSidebarNavItem(SidebarNavPanel, "booth", "视频展台", FluentIcons.CameraFilled, "#FF8B5CF6", "#FFA78BFA");
+        AddSidebarNavItem(SidebarNavPanel, "tools", "课堂工具与快捷键", FluentIcons.AppsFilled, "#FF0284C7", "#FF38BDF8");
+        AddSidebarNavItem(SidebarNavPanel, "window", "协同与窗口", FluentIcons.PlugConnectedFilled, "#FF16A34A", "#FF4ADE80");
+        AddSidebarNavItem(SidebarNavPanel, "system", "系统与性能", FluentIcons.SettingsFilled, "#FF4B5563", "#FFD1D5DB");
 
-        // 分组 3：教学核心
-        var teachingGroup = CreateNavGroup("教学工具", FluentIcons.PenRegular, expanded: true,
-        [
-            CreateNavLeaf("ink", "绘制与白板", FluentIcons.WhiteboardRegular),
-            CreateNavLeaf("booth", "视频展台", FluentIcons.CameraRegular),
-            CreateNavLeaf("ppt", "PPT 与放映", FluentIcons.SlideTextRegular),
-            CreateNavLeaf("frandom", "课堂点名与计时", FluentIcons.PeopleRegular)
-        ]);
-        NavView.MenuItems.Add(teachingGroup);
-
-        // 底部固定区：日志与配置、关于与更新
-        NavView.FooterMenuItems.Add(CreateNavLeaf("logs", "日志与配置", FluentIcons.DocumentRegular));
-        NavView.FooterMenuItems.Add(CreateNavLeaf("about", "关于 InkGlide", FluentIcons.InfoRegular));
+        AddSidebarNavItem(SidebarFooterPanel, "about", "关于 InkGlide", FluentIcons.InfoFilled, "#FF0078D4", "#FF60CDFF");
     }
 
-    private FANavigationViewItem CreateNavGroup(
+    private void AddSidebarNavItem(
+        StackPanel container,
+        string pageId,
         string title,
         string iconGlyph,
-        bool expanded,
-        IReadOnlyList<FANavigationViewItem> children)
+        string lightIconHex,
+        string darkIconHex)
     {
-        var group = new FANavigationViewItem
+        var indicator = new Border
         {
-            Content = title,
-            IconSource = CreateNavIconSource(iconGlyph),
-            SelectsOnInvoked = false,
-            IsExpanded = expanded
+            Width = 3,
+            Height = 16,
+            CornerRadius = new CornerRadius(1.5),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center,
+            Background = Brushes.Transparent
         };
-        foreach (var child in children)
+
+        var iconText = CreateIconText(iconGlyph, 17);
+        iconText.Width = 22;
+
+        var labelText = new TextBlock
         {
-            group.MenuItems.Add(child);
-        }
-        return group;
+            Text = title,
+            FontSize = 13.5,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+
+        var contentGrid = new Grid
+        {
+            ColumnDefinitions = ColumnDefinitions.Parse("Auto,*"),
+            Children =
+            {
+                indicator,
+                SetCol(new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 11,
+                    Margin = new Thickness(8, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Children = { iconText, labelText }
+                }, 1)
+            }
+        };
+
+        var btn = new Button
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Padding = new Thickness(10, 8),
+            CornerRadius = new CornerRadius(8),
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Content = contentGrid
+        };
+        var capturedId = pageId;
+        btn.Click += (_, _) => NavigateToRoute(capturedId, null, recordHistory: true);
+
+        _navEntriesById[pageId] = new NavButtonEntry(
+            pageId,
+            title,
+            iconGlyph,
+            Color.Parse(lightIconHex),
+            Color.Parse(darkIconHex),
+            btn,
+            indicator,
+            iconText,
+            labelText);
+        container.Children.Add(btn);
     }
 
-    private FANavigationViewItem CreateNavLeaf(string pageId, string title, string iconGlyph)
+    private void UpdateSidebarSelectionVisuals()
     {
-        var item = new FANavigationViewItem
+        var accent = ResolveAccentBrush();
+        var primary = ResolvePrimaryTextBrush();
+        var dark = IsDarkTheme;
+        var selectedBg = new SolidColorBrush(dark ? Color.Parse("#1CFFFFFF") : Color.Parse("#10000000"));
+
+        foreach (var entry in _navEntriesById.Values)
         {
-            Content = title,
-            Tag = pageId,
-            IconSource = CreateNavIconSource(iconGlyph)
-        };
-        _navItemsById[pageId] = item;
-        return item;
+            var selected = string.Equals(entry.PageId, _currentPageId, StringComparison.OrdinalIgnoreCase);
+            entry.Button.Background = selected ? selectedBg : Brushes.Transparent;
+            entry.IndicatorBar.Background = selected ? accent : Brushes.Transparent;
+            entry.IconText.Foreground = new SolidColorBrush(dark ? entry.DarkIconColor : entry.LightIconColor);
+            entry.LabelText.FontWeight = selected ? FontWeight.SemiBold : FontWeight.Normal;
+            entry.LabelText.Foreground = primary;
+        }
     }
 
-    private static FAFontIconSource CreateNavIconSource(string glyph) => new()
+    private void OnBackButtonClick(object? sender, RoutedEventArgs e)
     {
-        FontFamily = SuiteUiResources.FluentIconsFontFamily,
-        Glyph = glyph
-    };
-
-    private void OnNavigationItemInvoked(object? sender, FANavigationViewItemInvokedEventArgs e)
-    {
-        if (e.InvokedItemContainer is FANavigationViewItem { Tag: string pageId })
+        if (_navigationBackStack.Count > 0)
         {
-            NavigateToPage(pageId);
+            var previous = _navigationBackStack.Pop();
+            NavigateToRoute(previous.PageId, previous.SubPageId, recordHistory: false);
+            return;
         }
+
+        if (_currentSubPageId is not null)
+        {
+            NavigateToRoute(_currentPageId, null, recordHistory: false);
+        }
+    }
+
+    private void UpdateBackButtonState()
+    {
+        var canGoBack = _navigationBackStack.Count > 0 || _currentSubPageId is not null;
+        BackButton.IsEnabled = canGoBack;
+        BackButton.Opacity = canGoBack ? 1.0 : 0.35;
+    }
+
+    private void OnPinTopmostToggleClick(object? sender, RoutedEventArgs e)
+    {
+        _userPinnedTopmost = !_userPinnedTopmost;
+        UpdatePinButtonVisual();
+        PresentWithContextZOrder(_elevateAboveCanvas);
+    }
+
+    private void UpdatePinButtonVisual()
+    {
+        PinTopmostButton.Content = CreateIconText(
+            _userPinnedTopmost ? FluentIcons.PinFilled : FluentIcons.PinRegular,
+            15,
+            _userPinnedTopmost ? ResolveAccentTextBrush() : null);
+        PinTopmostButton.Background = _userPinnedTopmost
+            ? new SolidColorBrush(IsDarkTheme ? Color.Parse("#2460CDFF") : Color.Parse("#1A0078D4"))
+            : Brushes.Transparent;
+        ToolTip.SetTip(PinTopmostButton, _userPinnedTopmost ? "取消窗口置顶" : "固定窗口置顶");
     }
 
     private void UpdateThemeToggleIcon()
     {
-        var isDark = ActualThemeVariant == ThemeVariant.Dark;
-        ThemeToggleButton.Content = new TextBlock
+        ThemeToggleButton.Content = CreateIconText(
+            IsDarkTheme ? FluentIcons.WeatherSunnyRegular : FluentIcons.WeatherMoonRegular,
+            15);
+    }
+
+    private void UpdateAccountCardVisual()
+    {
+        var isConnected = App.CurrentApp.FabricBus.IsConnected;
+        var dark = IsDarkTheme;
+        var s = CurrentSettings;
+
+        AccountAvatarBadge.Background = new SolidColorBrush(
+            dark ? Color.Parse("#FF3B3B3B") : Color.Parse("#FFE5E5E5"));
+        AccountAvatarBadge.BorderBrush = new SolidColorBrush(
+            dark ? Color.Parse("#22FFFFFF") : Color.Parse("#14000000"));
+        AccountAvatarIcon.Foreground = new SolidColorBrush(
+            dark ? Color.Parse("#FFF3F3F3") : Color.Parse("#FF383838"));
+
+        _sidebarAvatarBitmap?.Dispose();
+        _sidebarAvatarBitmap = TryLoadBitmapSafe(s.AccountAvatarPath);
+        if (_sidebarAvatarBitmap is not null)
         {
-            Text = isDark ? FluentIcons.WeatherSunnyRegular : FluentIcons.WeatherMoonRegular,
-            FontFamily = SuiteUiResources.FluentIconsFontFamily,
-            FontSize = 15,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center
-        };
+            AccountAvatarImage.Source = _sidebarAvatarBitmap;
+            AccountAvatarImage.IsVisible = true;
+            AccountAvatarIcon.IsVisible = false;
+        }
+        else
+        {
+            AccountAvatarImage.Source = null;
+            AccountAvatarImage.IsVisible = false;
+            AccountAvatarIcon.IsVisible = true;
+        }
+
+        AccountTitleText.Text = string.IsNullOrWhiteSpace(s.AccountUsername) ? "本地教室终端" : s.AccountUsername;
+        AccountSubtitleText.Text = $"UID {s.AccountUid}";
+        ToolTip.SetTip(AccountCardButton, $"ASKCLOUD 问云 · 本地账户 · UID {s.AccountUid}");
+        AccountOnlineDot.Background = new SolidColorBrush(
+            isConnected ? Color.Parse("#FF10B981") : (dark ? Color.Parse("#FF767676") : Color.Parse("#FFA3A3A3")));
+        AccountOnlineDot.BorderBrush = ResolveBrush("SolidBackgroundFillColorBaseBrush", "#FFF3F3F3", "#FF202020");
+    }
+
+    private void OnAccountCardClick(object? sender, RoutedEventArgs e)
+    {
+        NavigateToRoute("account", null, recordHistory: true);
     }
 
     private void RenderCurrentPage()
     {
+        StopDashboardWiggleLoop();
+
+        _dashboardHealthDial = null;
+        _dashboardHealthFpsText = null;
+        _dashboardHealthSummaryText = null;
+        _perfHealthDial = null;
         _perfLoadText = null;
         _perfBadgeText = null;
         _perfFpsText = null;
         _perfSummaryText = null;
 
         PageBodyPanel.Children.Clear();
-        SubTabBar.Children.Clear();
+        BreadcrumbPanel.Children.Clear();
+        PageHeaderActionsHost.Children.Clear();
         RelatedLinksPanel.Children.Clear();
 
-        if (_currentPageId == "overview")
+        var page = string.Equals(_currentPageId, "account", StringComparison.OrdinalIgnoreCase)
+            ? new SettingsNavigationCatalog.SettingsPageDescriptor("account", "账户与 ASKCLOUD 问云", "登录 ASKCLOUD 问云账号，或配置本机离线账户头像、UID 与显示名称", FluentIcons.PersonRegular, ["system", "statistics"])
+            : (SettingsNavigationCatalog.Pages
+                .FirstOrDefault(p => string.Equals(p.Id, _currentPageId, StringComparison.OrdinalIgnoreCase))
+                ?? SettingsNavigationCatalog.Pages[0]);
+
+        var subPageMeta = ResolveSubPageDisplay(page.Id, _currentSubPageId);
+        RenderBreadcrumbHeader(page, subPageMeta);
+
+        if (string.Equals(page.Id, "overview", StringComparison.OrdinalIgnoreCase))
         {
-            PageTitleText.Text = "概览";
-            PageSubtitleText.Text = "课堂点名汇总、课表联机状态与设备渲染健康一览";
-            SubTabBarBorder.IsVisible = false;
             RelatedSectionPanel.IsVisible = false;
-            BuildOverviewPage(PageBodyPanel);
+            BuildDashboardPage(PageBodyPanel, PageHeaderActionsHost);
             return;
         }
 
-        var page = SettingsNavigationCatalog.Pages.First(p => p.Id == _currentPageId);
-        PageTitleText.Text = page.Title;
-        PageSubtitleText.Text = page.Subtitle;
+        BuildPageBody(page.Id, _currentSubPageId, PageBodyPanel, PageHeaderActionsHost);
 
-        // 顶部下划线子分页条
-        SubTabBarBorder.IsVisible = page.SubTabs.Length > 1;
-        for (var i = 0; i < page.SubTabs.Length; i++)
+        var showRelated = _currentSubPageId is null && page.RelatedPageIds.Length > 0;
+        RelatedSectionPanel.IsVisible = showRelated;
+        if (showRelated)
         {
-            var idx = i;
-            var isSelected = idx == _currentSubTabIndex;
-            var underline = new Border
+            foreach (var relatedId in page.RelatedPageIds)
             {
-                Height = 3,
-                CornerRadius = new CornerRadius(1.5),
-                Margin = new Thickness(8, 4, 8, 0),
-                Background = isSelected
-                    ? ResolveBrush("AccentFillColorDefaultBrush", "#FF0078D4")
-                    : Brushes.Transparent
-            };
+                var target = SettingsNavigationCatalog.Pages.FirstOrDefault(p => p.Id == relatedId);
+                if (target is null) continue;
 
-            var tabBtn = new Button
-            {
-                Padding = new Thickness(12, 6, 12, 2),
-                CornerRadius = new CornerRadius(6),
-                Background = Brushes.Transparent,
-                BorderThickness = new Thickness(0),
-                Content = new StackPanel
+                var linkBtn = new Button
                 {
-                    Spacing = 0,
-                    Children =
-                    {
-                        new TextBlock
-                        {
-                            Text = page.SubTabs[i],
-                            FontSize = 13.5,
-                            FontWeight = isSelected ? FontWeight.SemiBold : FontWeight.Normal,
-                            Opacity = isSelected ? 1.0 : 0.72
-                        },
-                        underline
-                    }
-                }
-            };
-            tabBtn.Click += (_, _) =>
-            {
-                _currentSubTabIndex = idx;
-                RenderCurrentPage();
-            };
-            SubTabBar.Children.Add(tabBtn);
+                    Margin = new Thickness(0, 0, 8, 8),
+                    Padding = new Thickness(12, 6),
+                    CornerRadius = new CornerRadius(8),
+                    Content = CreateIconLabel(target.IconGlyph, target.Title)
+                };
+                var captured = target.Id;
+                linkBtn.Click += (_, _) => NavigateToRoute(captured, null, recordHistory: true);
+                RelatedLinksPanel.Children.Add(linkBtn);
+            }
         }
+    }
 
-        BuildPageBody(page.Id, _currentSubTabIndex, PageBodyPanel);
-
-        // 页底相关设置快速跳转
-        RelatedSectionPanel.IsVisible = page.RelatedPageIds.Length > 0;
-        foreach (var relatedId in page.RelatedPageIds)
+    private void RenderBreadcrumbHeader(
+        SettingsNavigationCatalog.SettingsPageDescriptor page,
+        (string Title, string Subtitle)? subPageMeta)
+    {
+        if (subPageMeta is null)
         {
-            var target = SettingsNavigationCatalog.Pages.FirstOrDefault(p => p.Id == relatedId);
-            if (target is null) continue;
-
-            var linkBtn = new Button
+            BreadcrumbPanel.Children.Add(new TextBlock
             {
-                Margin = new Thickness(0, 0, 8, 8),
-                Padding = new Thickness(12, 6),
-                CornerRadius = new CornerRadius(6),
-                Content = CreateIconLabel(target.IconGlyph, target.Title)
-            };
-            var captured = target.Id;
-            linkBtn.Click += (_, _) => NavigateToPage(captured);
-            RelatedLinksPanel.Children.Add(linkBtn);
+                Text = page.Title,
+                FontSize = 26,
+                FontWeight = FontWeight.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            PageSubtitleText.Text = page.Subtitle;
+            PageSubtitleText.IsVisible = !string.IsNullOrWhiteSpace(page.Subtitle);
+            return;
         }
+
+        var parentBtn = new Button
+        {
+            Padding = new Thickness(4, 2),
+            CornerRadius = new CornerRadius(6),
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Content = new TextBlock
+            {
+                Text = page.Title,
+                FontSize = 24,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = ResolveSecondaryTextBrush()
+            }
+        };
+        parentBtn.Click += (_, _) => NavigateToRoute(page.Id, null, recordHistory: true);
+
+        BreadcrumbPanel.Children.Add(parentBtn);
+        BreadcrumbPanel.Children.Add(new TextBlock
+        {
+            Text = FluentIcons.ChevronRightRegular,
+            FontFamily = SuiteUiResources.FluentIconsFontFamily,
+            FontSize = 15,
+            Foreground = ResolveSecondaryTextBrush(),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 2, 0, 0)
+        });
+        BreadcrumbPanel.Children.Add(new TextBlock
+        {
+            Text = subPageMeta.Value.Title,
+            FontSize = 24,
+            FontWeight = FontWeight.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+
+        PageSubtitleText.Text = subPageMeta.Value.Subtitle;
+        PageSubtitleText.IsVisible = !string.IsNullOrWhiteSpace(subPageMeta.Value.Subtitle);
+    }
+
+    private (string Title, string Subtitle)? ResolveSubPageDisplay(string pageId, string? subPageId)
+    {
+        if (string.IsNullOrWhiteSpace(subPageId))
+        {
+            return null;
+        }
+
+        return (pageId.ToLowerInvariant(), subPageId.ToLowerInvariant()) switch
+        {
+            ("statistics", "annual-review") => ($"{_annualReviewYear} 年度教学回顾", "回顾全年板书足迹、授课作息、主力学科与画布护航成绩单"),
+            ("statistics", "achievements") => ("课堂成就", "累计解锁的板书、互动、节律与性能护航教学徽章"),
+            ("appearance", "toolbar-layout") => ("批注栏组件编排", "自由拖拽增删条状批注栏按钮，并管理多套课堂布局方案"),
+            ("appearance", "radial-ball") => ("环形悬浮球与槽位", "调节悬浮球尺寸、停靠策略，并可视化编辑外圈 6–8 个快捷工具槽位"),
+            ("appearance", "whiteboard-look") => ("自由白板默认外观", "配置首次新建白板页时的默认底板颜色、学科底纹与角落信息水印"),
+            ("ink", "touch-eraser") => ("触控防断触与手掌擦", "针对红外触控大屏优化短时断触接续、手掌面积擦除与笔速橡皮"),
+            ("ink", "shapes-save") => ("图形矫正与板书保存", "控制笔尾停顿图形拉直、清屏留图、定时增量存档与默认导出格式"),
+            ("ppt", "flip-bars") => ("四方位翻页条与外观", "自定义底部与两侧翻页按钮的开关、页码缩略图、缩放比例与透明度"),
+            ("booth", "booth-layout") => ("展台底栏组件编排", "自定义视频展台底部左、中、右三区按钮排列与胶囊分组"),
+            ("tools", "hotkeys") => ("全局快捷键", "自定义批注切换、自由白板、视频展台、课堂闪抽、冻结与区域截屏热键"),
+            ("window", "zorder-display") => ("窗口层叠与多显示器", "配置课表岛条防遮挡关系、书写自动收起、冲突浮窗隐藏与目标屏幕"),
+            ("system", "security") => ("教师安全锁", "配置教师身份验证方式、受保护操作范围及本地教师保护口令"),
+            ("system", "shortcuts") => ("桌面快捷方式", "一键在桌面创建或移除常用教学模式的直达快捷方式"),
+            ("system", "logs-backup") => ("日志、备份与重置", "管理本地运行日志、匿名崩溃报告、联合备份、欢迎向导与恢复默认设置"),
+            _ => null
+        };
     }
 
     private void SaveSetting(string key, Action<InkGlideSettings> mutator, bool rebuildPage = false)
@@ -426,72 +881,54 @@ public sealed partial class SettingsWindow : FAAppWindow
         }
     }
 
-    private static StackPanel CreateIconLabel(string glyph, string text) => new()
+    private void RefreshLiveTelemetryWidgets()
     {
-        Orientation = Orientation.Horizontal,
-        Spacing = 8,
-        VerticalAlignment = VerticalAlignment.Center,
-        Children =
+        var snap = App.CurrentApp.PerformanceTelemetry.GetSnapshot(CurrentSettings.PerformanceCanvasFps);
+        var loadRatio = Math.Clamp(snap.LoadPercent / 100.0, 0.0, 1.0);
+        var dialBrush = ResolveHealthAccentBrush(snap.LoadPercent);
+
+        if (_currentPageId == "overview" && _dashboardHealthDial is not null)
         {
-            new TextBlock
+            _dashboardHealthDial.Progress = loadRatio;
+            _dashboardHealthDial.ActiveBrush = dialBrush;
+            _dashboardHealthDial.CenterValueText = $"{snap.LoadPercent}%";
+            _dashboardHealthDial.CenterSubtitleText = snap.HealthBadgeText;
+            if (_dashboardHealthFpsText is not null)
             {
-                Text = glyph,
-                FontFamily = SuiteUiResources.FluentIconsFontFamily,
-                FontSize = 15,
-                VerticalAlignment = VerticalAlignment.Center
-            },
-            new TextBlock
+                _dashboardHealthFpsText.Text = $"{snap.AverageRenderFps:0}";
+            }
+            if (_dashboardHealthSummaryText is not null)
             {
-                Text = text,
-                FontSize = 13,
-                VerticalAlignment = VerticalAlignment.Center
+                _dashboardHealthSummaryText.Text = $"FPS · 屏幕 {snap.MonitorRefreshRateHz} Hz";
             }
         }
-    };
 
-    private ThemeVariant ResolveEffectiveThemeVariant()
-    {
-        if (ActualThemeVariant != ThemeVariant.Default)
+        if (_currentPageId == "system" && _currentSubPageId is null)
         {
-            return ActualThemeVariant;
-        }
-
-        if (App.CurrentApp.ActualThemeVariant != ThemeVariant.Default)
-        {
-            return App.CurrentApp.ActualThemeVariant;
-        }
-
-        return ThemeVariant.Light;
-    }
-
-    private IBrush ResolveBrush(string resourceKey, string fallbackHex)
-    {
-        var theme = ResolveEffectiveThemeVariant();
-        if (Resources.TryGetResource(resourceKey, theme, out var ownObj) && ownObj is IBrush ownBrush)
-        {
-            return ownBrush;
-        }
-
-        if (App.CurrentApp.TryFindResource(resourceKey, theme, out var obj) && obj is IBrush brush)
-        {
-            return brush;
-        }
-
-        if (theme == ThemeVariant.Dark)
-        {
-            return resourceKey switch
+            if (_perfHealthDial is not null)
             {
-                "TextFillColorSecondaryBrush" => new SolidColorBrush(Color.Parse("#C5FFFFFF")),
-                "TextFillColorTertiaryBrush" => new SolidColorBrush(Color.Parse("#8BFFFFFF")),
-                "AccentTextFillColorPrimaryBrush" => new SolidColorBrush(Color.Parse("#FF60CDFF")),
-                "AccentFillColorDefaultBrush" => new SolidColorBrush(Color.Parse("#FF60CDFF")),
-                "CardStrokeColorDefaultBrush" => new SolidColorBrush(Color.Parse("#19FFFFFF")),
-                "SubtleFillColorSecondaryBrush" => new SolidColorBrush(Color.Parse("#12FFFFFF")),
-                _ => new SolidColorBrush(Color.Parse(fallbackHex))
-            };
+                _perfHealthDial.Progress = loadRatio;
+                _perfHealthDial.ActiveBrush = dialBrush;
+                _perfHealthDial.CenterValueText = $"{snap.LoadPercent}%";
+                _perfHealthDial.CenterSubtitleText = snap.HealthBadgeText;
+            }
+            if (_perfLoadText is not null)
+            {
+                _perfLoadText.Text = $"{snap.LoadPercent}%";
+            }
+            if (_perfBadgeText is not null)
+            {
+                _perfBadgeText.Text = snap.HealthBadgeText;
+            }
+            if (_perfFpsText is not null)
+            {
+                _perfFpsText.Text = $"实时渲染约 {snap.AverageRenderFps:0} FPS · 计算约 {snap.ComputeFps:0} FPS · 屏幕刷新率 {snap.MonitorRefreshRateHz} Hz";
+            }
+            if (_perfSummaryText is not null)
+            {
+                _perfSummaryText.Text = snap.SummaryText;
+            }
         }
-
-        return new SolidColorBrush(Color.Parse(fallbackHex));
     }
 
     private void OnQuickThemeToggleClick(object? sender, RoutedEventArgs e) => App.CurrentApp.ToggleQuickTheme();
@@ -513,8 +950,8 @@ public sealed partial class SettingsWindow : FAAppWindow
             SearchResultsPanel.Children.Add(new TextBlock
             {
                 Text = $"未找到与「{query}」匹配的设置项。",
-                FontSize = 13,
-                Opacity = 0.7,
+                FontSize = 12.5,
+                Foreground = ResolveSecondaryTextBrush(),
                 Margin = new Thickness(10, 8)
             });
         }
@@ -524,9 +961,9 @@ public sealed partial class SettingsWindow : FAAppWindow
             {
                 var targetPage = SettingsNavigationCatalog.Pages.FirstOrDefault(p => p.Id == hit.PageId);
                 var pageTitle = targetPage?.Title ?? hit.PageId;
-                var subTabTitle = targetPage is not null && hit.SubTabIndex >= 0 && hit.SubTabIndex < targetPage.SubTabs.Length
-                    ? $" › {targetPage.SubTabs[hit.SubTabIndex]}"
-                    : string.Empty;
+                var subMeta = ResolveSubPageDisplay(hit.PageId, hit.SubPageId);
+                var pathLabel = subMeta is null ? pageTitle : $"{pageTitle} › {subMeta.Value.Title}";
+
                 var btn = new Button
                 {
                     HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -535,19 +972,27 @@ public sealed partial class SettingsWindow : FAAppWindow
                     BorderThickness = new Thickness(0),
                     Padding = new Thickness(10, 7),
                     CornerRadius = new CornerRadius(6),
-                    Content = new StackPanel
+                    Content = new Grid
                     {
-                        Spacing = 2,
+                        ColumnDefinitions = ColumnDefinitions.Parse("Auto,10,*"),
                         Children =
                         {
-                            new TextBlock { Text = hit.Title, FontSize = 13.5, FontWeight = FontWeight.Medium },
-                            new TextBlock
+                            CreateIconText(targetPage?.IconGlyph ?? FluentIcons.OptionsRegular, 15, ResolveAccentTextBrush()),
+                            SetCol(new StackPanel
                             {
-                                Text = $"{pageTitle}{subTabTitle} · {hit.Description}",
-                                FontSize = 11.5,
-                                Foreground = ResolveBrush("TextFillColorSecondaryBrush", "#FF6B7280"),
-                                TextWrapping = TextWrapping.Wrap
-                            }
+                                Spacing = 2,
+                                Children =
+                                {
+                                    new TextBlock { Text = hit.Title, FontSize = 13, FontWeight = FontWeight.Medium },
+                                    new TextBlock
+                                    {
+                                        Text = $"{pathLabel} · {hit.Description}",
+                                        FontSize = 11.5,
+                                        Foreground = ResolveSecondaryTextBrush(),
+                                        TextWrapping = TextWrapping.Wrap
+                                    }
+                                }
+                            }, 2)
                         }
                     }
                 };
@@ -555,7 +1000,7 @@ public sealed partial class SettingsWindow : FAAppWindow
                 btn.Click += (_, _) =>
                 {
                     GlobalSearchBox.Text = string.Empty;
-                    NavigateToPage(captured.PageId, captured.SubTabIndex);
+                    NavigateToRoute(captured.PageId, captured.SubPageId, recordHistory: true);
                 };
                 SearchResultsPanel.Children.Add(btn);
             }
@@ -587,7 +1032,7 @@ public sealed partial class SettingsWindow : FAAppWindow
         }
     }
 
-    private void OnDebugDiagClick(object? sender, RoutedEventArgs e) => NavigateToPage("logs", 0);
+    private void OnDebugDiagClick(object? sender, RoutedEventArgs e) => NavigateToRoute("system", "logs-backup", recordHistory: true);
 
     private void OnTestCrashClick(object? sender, RoutedEventArgs e) =>
         throw new InvalidOperationException("调试菜单手动触发的崩溃弹窗自检异常。");

@@ -174,6 +174,7 @@ public sealed class InkDocumentSession
     public double CurrentClockMs => _clock.Elapsed.TotalMilliseconds;
 
     public event Action? ContentMutated;
+    public event Action<bool>? StrokeCommitted;
     public event Action<CanvasWorkTool>? ToolAutoSwitched;
     public event Action<string>? StatusHintRequested;
 
@@ -1393,6 +1394,7 @@ public sealed class InkDocumentSession
             PushUndo(new SnappedShapeAction(snapped, active.Stroke));
             _reconnectTracker.Clear();
             TryFlushRecoveryAfterCommit();
+            StrokeCommitted?.Invoke(true);
             ContentMutated?.Invoke();
             return;
         }
@@ -1403,6 +1405,7 @@ public sealed class InkDocumentSession
             PushUndo(new AddStrokeAction(active.Stroke));
             _reconnectTracker.RecordStrokeLift(active.Stroke, sample.TimestampMs, active.DeviceKind, active.IsEraserTail);
             TryAppendStrokeRecovery(active.Stroke);
+            StrokeCommitted?.Invoke(false);
             ContentMutated?.Invoke();
         }
     }
