@@ -13,6 +13,23 @@ internal static class Program
     public static InkGlideLaunchOptions InitialLaunchOptions { get; private set; } = new();
     public static SingleInstancePipeService? SingleInstanceService { get; private set; }
 
+    public static void ReleaseSingleInstanceForRestart()
+    {
+        var svc = Interlocked.Exchange(ref _singleInstanceForRestart, null);
+        SingleInstanceService = null;
+        if (svc is null) return;
+        try
+        {
+            svc.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        }
+        catch
+        {
+            // 忽略重启释放阶段的瞬态异常。
+        }
+    }
+
+    private static SingleInstancePipeService? _singleInstanceForRestart;
+
     [STAThread]
     public static void Main(string[] args)
     {
@@ -44,6 +61,7 @@ internal static class Program
         }
 
         SingleInstanceService = singleInstance;
+        _singleInstanceForRestart = singleInstance;
 
         try
         {
@@ -62,7 +80,7 @@ internal static class Program
         }
         finally
         {
-            singleInstance.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            ReleaseSingleInstanceForRestart();
         }
     }
 

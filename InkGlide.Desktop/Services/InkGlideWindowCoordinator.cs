@@ -41,6 +41,7 @@ public sealed class InkGlideWindowCoordinator
     private bool _toolbarWasVisibleBeforeBoard;
     private bool _pptControlsWasVisibleBeforeBoard;
     private bool _timerMiniWasVisibleBeforeBoard;
+    private bool _timerMainWasVisibleBeforeBoard;
 
     public InkGlideWorkspaceScene CurrentScene { get; private set; } = InkGlideWorkspaceScene.Desktop;
 
@@ -88,6 +89,7 @@ public sealed class InkGlideWindowCoordinator
             _toolbarWasVisibleBeforeBoard = toolbar is { IsVisible: true };
             _pptControlsWasVisibleBeforeBoard = _getPptControlsWindow() is { IsVisible: true };
             _timerMiniWasVisibleBeforeBoard = _getTimerMiniWindow?.Invoke() is { IsVisible: true };
+            _timerMainWasVisibleBeforeBoard = _getTimerMainWindow?.Invoke() is { IsVisible: true };
         }
 
         CurrentScene = InkGlideWorkspaceScene.FullscreenBoard;
@@ -101,10 +103,11 @@ public sealed class InkGlideWindowCoordinator
         }
         _getPptResumeDialog()?.DismissSilently();
 
-        // 若桌面计时器正在运行或开着迷你小窗，进入白板时自动交棒给白板原生浮卡，避免独立窗口抢焦。
+        // 若桌面计时器正在运行或开着窗口，进入白板时交接给白板内嵌浮卡，避免独立窗口抢焦。
         var timerMini = _getTimerMiniWindow?.Invoke();
         var timerMain = _getTimerMainWindow?.Invoke();
         var shouldHandoffTimerToBoard = _timerMiniWasVisibleBeforeBoard ||
+            _timerMainWasVisibleBeforeBoard ||
             App.CurrentApp.TimerService.ShouldCarryOverAcrossScenes ||
             timerMain is { IsVisible: true };
         if (shouldHandoffTimerToBoard)
@@ -143,8 +146,13 @@ public sealed class InkGlideWindowCoordinator
             ppt.Show();
         }
 
-        // 若退出白板时计时仍在走，自动将浮卡无缝交回桌面悬浮小窗继续走秒。
-        if ((boardTimerWasOpen || _timerMiniWasVisibleBeforeBoard) && App.CurrentApp.TimerService.ShouldCarryOverAcrossScenes)
+        // 退出白板时仅在计时仍在使用或未在白板内关闭时恢复原窗口。
+        var shouldRestoreTimer = boardTimerWasOpen || App.CurrentApp.TimerService.ShouldCarryOverAcrossScenes;
+        if (_timerMainWasVisibleBeforeBoard && shouldRestoreTimer && _getTimerMainWindow?.Invoke() is { } timerMain)
+        {
+            timerMain.Show();
+        }
+        else if ((boardTimerWasOpen || _timerMiniWasVisibleBeforeBoard) && App.CurrentApp.TimerService.ShouldCarryOverAcrossScenes)
         {
             App.CurrentApp.ShowTimerMiniWindow();
         }
@@ -152,6 +160,7 @@ public sealed class InkGlideWindowCoordinator
         _toolbarWasVisibleBeforeBoard = false;
         _pptControlsWasVisibleBeforeBoard = false;
         _timerMiniWasVisibleBeforeBoard = false;
+        _timerMainWasVisibleBeforeBoard = false;
 
         RestackAll();
     }

@@ -71,17 +71,22 @@ public sealed class ActivePointerStroke
 /// </summary>
 public sealed class InkDocumentSession
 {
+    private const int MaxUndoDepth = 100;
+
     private readonly Channel<ContactSample> _sampleChannel = Channel.CreateUnbounded<ContactSample>(
         new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
-    private readonly Channel<Action> _recoveryIoChannel = Channel.CreateUnbounded<Action>(
-        new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
-    private int _recoveryWorkerStarted;
+    private readonly object _recoveryFileSync = new();
+    private readonly object _recoveryQueueSync = new();
+    private long _recoveryVersion;
+    private long _lastFlushedRecoveryVersion;
+    private (string Path, List<InkCanvasPage> Snapshot, bool HasContent, long Version)? _pendingRecoveryJob;
+    private bool _recoveryWorkerActive;
 
     private readonly Dictionary<uint, ActivePointerStroke> _activePointers = [];
     private readonly TouchReconnectTracker _reconnectTracker = new();
     private readonly PalmEraserDetector _palmDetector = new();
-    private readonly Dictionary<string, Stack<InkUndoAction>> _undoStacks = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, Stack<InkUndoAction>> _redoStacks = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, BoundedUndoStack> _undoStacks = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, BoundedUndoStack> _redoStacks = new(StringComparer.Ordinal);
     private readonly List<LaserRipple> _laserRipples = [];
     private readonly List<InkStroke> _activeLaserStrokes = [];
     private readonly Stopwatch _clock = Stopwatch.StartNew();
@@ -558,9 +563,13 @@ public sealed class InkDocumentSession
             return;
         }
 
+        var removedGuid = CurrentPage.PageGuid;
         Pages.RemoveAt(CurrentPageIndex);
+        _undoStacks.Remove(removedGuid);
+        _redoStacks.Remove(removedGuid);
         CurrentPageIndex = Math.Clamp(CurrentPageIndex, 0, Pages.Count - 1);
         ReindexPages();
+        TryFlushRecoveryAfterCommit();
         ContentMutated?.Invoke();
     }
 
@@ -636,6 +645,44 @@ public sealed class InkDocumentSession
         }
 
         PushUndo(new ClearAction(removedStrokes, removedShapes, removedImages));
+        TryAppendClearRecovery();
+        ContentMutated?.Invoke();
+    }
+
+    public void ClearAllPages(bool keepImages)
+    {
+        var anyCleared = false;
+        foreach (var page in Pages)
+        {
+            var removedStrokes = page.Strokes.ToList();
+            var removedShapes = page.Shapes.ToList();
+            var removedImages = keepImages
+                ? []
+                : page.Images.Where(i => !i.IsLockedBottom).ToList();
+
+            if (removedStrokes.Count == 0 && removedShapes.Count == 0 && removedImages.Count == 0)
+            {
+                continue;
+            }
+
+            page.Strokes.Clear();
+            page.Shapes.Clear();
+            if (!keepImages)
+            {
+                page.Images.RemoveAll(i => !i.IsLockedBottom);
+            }
+
+            GetUndoStack(page.PageGuid).Push(new ClearAction(removedStrokes, removedShapes, removedImages));
+            GetRedoStack(page.PageGuid).Clear();
+            anyCleared = true;
+        }
+
+        if (!anyCleared)
+        {
+            return;
+        }
+
+        ClearSelection();
         TryAppendClearRecovery();
         ContentMutated?.Invoke();
     }
@@ -716,6 +763,7 @@ public sealed class InkDocumentSession
                 break;
         }
 
+        TryFlushRecoveryAfterCommit();
         ContentMutated?.Invoke();
         return true;
     }
@@ -785,6 +833,7 @@ public sealed class InkDocumentSession
                 break;
         }
 
+        TryFlushRecoveryAfterCommit();
         ContentMutated?.Invoke();
         return true;
     }
@@ -800,6 +849,7 @@ public sealed class InkDocumentSession
         foreach (var sh in remShapes) CurrentPage.Shapes.Remove(sh);
         foreach (var im in remImages) CurrentPage.Images.Remove(im);
         PushUndo(new EraseAction(remStrokes, remShapes, null, remImages));
+        TryFlushRecoveryAfterCommit();
         ContentMutated?.Invoke();
     }
 
@@ -1149,22 +1199,21 @@ public sealed class InkDocumentSession
 
     public void FlushRecoverySnapshot()
     {
-        if (string.IsNullOrWhiteSpace(_recoveryUinkPath)) return;
-        try
+        var path = _recoveryUinkPath;
+        if (string.IsNullOrWhiteSpace(path)) return;
+
+        var snapshot = CreateRecoverySnapshot();
+        var hasContent = snapshot.Any(p => p.HasAnyContent);
+        var version = Interlocked.Increment(ref _recoveryVersion);
+        lock (_recoveryQueueSync)
         {
-            if (Pages.Any(p => p.HasAnyContent))
+            if (_pendingRecoveryJob is { Version: var pendingVer } && pendingVer < version)
             {
-                UInkV11Codec.SaveDocument(_recoveryUinkPath, Pages);
-            }
-            else if (File.Exists(_recoveryUinkPath))
-            {
-                File.Delete(_recoveryUinkPath);
+                _pendingRecoveryJob = null;
             }
         }
-        catch
-        {
-            // 恢复快照写盘失败不中断授课流程。
-        }
+
+        WriteRecoverySnapshotIfLatest(path, snapshot, hasContent, version);
     }
 
     private void ProcessSample(in ContactSample sample, InkGlideSettings settings)
@@ -1360,6 +1409,7 @@ public sealed class InkDocumentSession
                     [.. active.ErasedStrokesThisDrag],
                     [.. active.ErasedShapesThisDrag],
                     active.SplitAddedStrokesThisDrag.Count > 0 ? [.. active.SplitAddedStrokesThisDrag] : null));
+                TryFlushRecoveryAfterCommit();
                 ContentMutated?.Invoke();
             }
             return;
@@ -2211,21 +2261,21 @@ public sealed class InkDocumentSession
         _ => 84f
     };
 
-    private Stack<InkUndoAction> GetUndoStack(string pageGuid)
+    private BoundedUndoStack GetUndoStack(string pageGuid)
     {
         if (!_undoStacks.TryGetValue(pageGuid, out var s))
         {
-            s = new Stack<InkUndoAction>();
+            s = new BoundedUndoStack(MaxUndoDepth);
             _undoStacks[pageGuid] = s;
         }
         return s;
     }
 
-    private Stack<InkUndoAction> GetRedoStack(string pageGuid)
+    private BoundedUndoStack GetRedoStack(string pageGuid)
     {
         if (!_redoStacks.TryGetValue(pageGuid, out var s))
         {
-            s = new Stack<InkUndoAction>();
+            s = new BoundedUndoStack(MaxUndoDepth);
             _redoStacks[pageGuid] = s;
         }
         return s;
@@ -2237,6 +2287,32 @@ public sealed class InkDocumentSession
         GetRedoStack(CurrentPage.PageGuid).Clear();
     }
 
+    private sealed class BoundedUndoStack(int capacity)
+    {
+        private readonly LinkedList<InkUndoAction> _items = new();
+        private readonly int _capacity = Math.Max(1, capacity);
+
+        public int Count => _items.Count;
+
+        public void Push(InkUndoAction action)
+        {
+            _items.AddLast(action);
+            while (_items.Count > _capacity)
+            {
+                _items.RemoveFirst();
+            }
+        }
+
+        public InkUndoAction Pop()
+        {
+            var last = _items.Last ?? throw new InvalidOperationException("撤销栈为空。");
+            _items.RemoveLast();
+            return last.Value;
+        }
+
+        public void Clear() => _items.Clear();
+    }
+
     private void ReindexPages()
     {
         for (var i = 0; i < Pages.Count; i++)
@@ -2245,27 +2321,58 @@ public sealed class InkDocumentSession
         }
     }
 
-    private void EnqueueRecoveryIo(Action ioAction)
+    private void DrainPendingRecoveryJobs()
     {
-        if (Interlocked.Exchange(ref _recoveryWorkerStarted, 1) == 0)
+        while (true)
         {
-            _ = Task.Run(async () =>
+            (string Path, List<InkCanvasPage> Snapshot, bool HasContent, long Version) job;
+            lock (_recoveryQueueSync)
             {
-                await foreach (var work in _recoveryIoChannel.Reader.ReadAllAsync().ConfigureAwait(false))
+                if (_pendingRecoveryJob is null)
                 {
-                    try
-                    {
-                        work();
-                    }
-                    catch
-                    {
-                        // 恢复文件写入失败不影响前台教学书写。
-                    }
+                    _recoveryWorkerActive = false;
+                    return;
                 }
-            });
-        }
 
-        _recoveryIoChannel.Writer.TryWrite(ioAction);
+                job = _pendingRecoveryJob.Value;
+                _pendingRecoveryJob = null;
+            }
+
+            WriteRecoverySnapshotIfLatest(job.Path, job.Snapshot, job.HasContent, job.Version);
+        }
+    }
+
+    private void WriteRecoverySnapshotIfLatest(
+        string path,
+        List<InkCanvasPage> snapshot,
+        bool hasContent,
+        long version)
+    {
+        try
+        {
+            lock (_recoveryFileSync)
+            {
+                if (version <= _lastFlushedRecoveryVersion)
+                {
+                    return;
+                }
+
+                if (hasContent)
+                {
+                    UInkV11Codec.SaveDocument(path, snapshot);
+                }
+                else if (File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+
+                _lastFlushedRecoveryVersion = version;
+            }
+        }
+        catch
+        {
+            // 恢复文件写入失败不影响前台教学书写。
+        }
     }
 
     private List<InkCanvasPage> CreateRecoverySnapshot()
@@ -2284,50 +2391,37 @@ public sealed class InkDocumentSession
                 ViewportY = p.ViewportY,
                 ViewportScale = p.ViewportScale
             };
-            copy.Strokes.AddRange(p.Strokes);
-            copy.Shapes.AddRange(p.Shapes);
+            foreach (var stroke in p.Strokes)
+            {
+                copy.Strokes.Add(stroke.Clone());
+            }
+
+            foreach (var shape in p.Shapes)
+            {
+                copy.Shapes.Add(shape.Clone());
+            }
+
+            foreach (var img in p.Images)
+            {
+                copy.Images.Add(img.Clone());
+            }
+
             snapshot.Add(copy);
         }
         return snapshot;
     }
 
-    private void TryAppendStrokeRecovery(InkStroke stroke)
+    private void TryAppendStrokeRecovery(InkStroke _)
     {
-        var path = _recoveryUinkPath;
-        if (string.IsNullOrWhiteSpace(path)) return;
-
-        var contentId = _nextContentId++;
-        var undoId = stroke.UndoId;
-        var needFull = !File.Exists(path);
-        var snapshot = needFull ? CreateRecoverySnapshot() : null;
-
-        EnqueueRecoveryIo(() =>
-        {
-            if (snapshot is not null || !File.Exists(path))
-            {
-                UInkV11Codec.SaveDocument(path, snapshot ?? CreateRecoverySnapshot());
-            }
-            else
-            {
-                UInkV11Codec.AppendStroke(path, stroke, contentId, undoId);
-            }
-        });
+        _nextContentId++;
+        TryFlushRecoveryAfterCommit();
     }
 
     private void TryAppendClearRecovery()
     {
-        var path = _recoveryUinkPath;
-        if (string.IsNullOrWhiteSpace(path)) return;
-
-        var contentId = _nextContentId++;
-        var undoId = _nextUndoId++;
-        EnqueueRecoveryIo(() =>
-        {
-            if (File.Exists(path))
-            {
-                UInkV11Codec.AppendClear(path, contentId, undoId);
-            }
-        });
+        _nextContentId++;
+        _nextUndoId++;
+        TryFlushRecoveryAfterCommit();
     }
 
     private void TryFlushRecoveryAfterCommit()
@@ -2336,6 +2430,22 @@ public sealed class InkDocumentSession
         if (string.IsNullOrWhiteSpace(path)) return;
 
         var snapshot = CreateRecoverySnapshot();
-        EnqueueRecoveryIo(() => UInkV11Codec.SaveDocument(path, snapshot));
+        var hasContent = snapshot.Any(p => p.HasAnyContent);
+        var version = Interlocked.Increment(ref _recoveryVersion);
+        var shouldStartWorker = false;
+        lock (_recoveryQueueSync)
+        {
+            _pendingRecoveryJob = (path, snapshot, hasContent, version);
+            if (!_recoveryWorkerActive)
+            {
+                _recoveryWorkerActive = true;
+                shouldStartWorker = true;
+            }
+        }
+
+        if (shouldStartWorker)
+        {
+            _ = Task.Run(DrainPendingRecoveryJobs);
+        }
     }
 }

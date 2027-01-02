@@ -13,10 +13,18 @@ namespace InkGlide.Core.Ipc;
 public sealed class SingleInstancePipeService : IAsyncDisposable
 {
     public const string PipePrefix = "InkGlide.SingleInstance.v1";
+    public const int MaxPayloadBytes = 64 * 1024;
+    private const int IoTimeoutMs = 2000;
+
+    private static readonly JsonSerializerOptions PipeJsonOptions = new()
+    {
+        MaxDepth = 16
+    };
 
     private readonly string _pipeName;
     private readonly CancellationTokenSource _cts = new();
     private Mutex? _instanceMutex;
+    private int _mutexOwnerThreadId = -1;
     private Task? _listenTask;
 
     public bool IsPrimaryInstance { get; private set; }
@@ -24,21 +32,24 @@ public sealed class SingleInstancePipeService : IAsyncDisposable
 
     public SingleInstancePipeService()
     {
-        var sid = System.Diagnostics.Process.GetCurrentProcess().SessionId;
+        var sessionId = System.Diagnostics.Process.GetCurrentProcess().SessionId;
         var hash = SuiteProtocolConstants.ComputeShortHash8(SuiteProtocolConstants.ResolveCurrentUserSid());
-        _pipeName = $"{PipePrefix}.{sid}.{hash}";
+        _pipeName = $"{PipePrefix}.{sessionId}.{hash}";
     }
 
     /// <summary>
-    /// 尝试抢占主实例互斥锁；若已有实例运行则直接转发命令行参数并返回 false。
+    /// 尝试抢占主实例互斥锁；若已有实例运行则转发清洗后的命令行参数并返回 false。
     /// </summary>
     public async Task<bool> TryAcquirePrimaryOrForwardAsync(
         InkGlideLaunchOptions options,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(options);
+
         _instanceMutex = new Mutex(initiallyOwned: true, name: $@"Local\{_pipeName}", out var createdNew);
         if (createdNew)
         {
+            _mutexOwnerThreadId = Environment.CurrentManagedThreadId;
             IsPrimaryInstance = true;
             _listenTask = Task.Run(() => ListenLoopAsync(_cts.Token), _cts.Token);
             return true;
@@ -47,11 +58,20 @@ public sealed class SingleInstancePipeService : IAsyncDisposable
         IsPrimaryInstance = false;
         try
         {
-            await using var client = new NamedPipeClientStream(".", _pipeName, PipeDirection.Out, PipeOptions.Asynchronous);
-            await client.ConnectAsync(1500, cancellationToken).ConfigureAwait(false);
-            var payload = JsonSerializer.SerializeToUtf8Bytes(options);
-            await client.WriteAsync(payload, cancellationToken).ConfigureAwait(false);
-            await client.FlushAsync(cancellationToken).ConfigureAwait(false);
+            await using var client = new NamedPipeClientStream(
+                ".",
+                _pipeName,
+                PipeDirection.Out,
+                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            using var ioCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            ioCts.CancelAfter(IoTimeoutMs);
+            await client.ConnectAsync(1500, ioCts.Token).ConfigureAwait(false);
+            var payload = JsonSerializer.SerializeToUtf8Bytes(options.SanitizeForIpc(), PipeJsonOptions);
+            if (payload.Length <= MaxPayloadBytes)
+            {
+                await client.WriteAsync(payload, ioCts.Token).ConfigureAwait(false);
+                await client.FlushAsync(ioCts.Token).ConfigureAwait(false);
+            }
         }
         catch
         {
@@ -72,36 +92,106 @@ public sealed class SingleInstancePipeService : IAsyncDisposable
                     PipeDirection.In,
                     NamedPipeServerStream.MaxAllowedServerInstances,
                     PipeTransmissionMode.Byte,
-                    PipeOptions.Asynchronous);
+                    PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
 
                 await server.WaitForConnectionAsync(cancellationToken).ConfigureAwait(false);
-                using var ms = new MemoryStream();
-                await server.CopyToAsync(ms, cancellationToken).ConfigureAwait(false);
-                if (ms.Length == 0)
+
+                using var readCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                readCts.CancelAfter(IoTimeoutMs);
+                var payload = await ReadBoundedPayloadAsync(server, MaxPayloadBytes, readCts.Token).ConfigureAwait(false);
+                if (payload is null || payload.Length == 0)
                 {
                     continue;
                 }
 
-                var json = Encoding.UTF8.GetString(ms.ToArray());
-                var parsed = JsonSerializer.Deserialize<InkGlideLaunchOptions>(json);
+                var json = Encoding.UTF8.GetString(payload);
+                var parsed = JsonSerializer.Deserialize<InkGlideLaunchOptions>(json, PipeJsonOptions);
                 if (parsed is not null)
                 {
-                    SecondaryLaunchReceived?.Invoke(parsed);
+                    try
+                    {
+                        SecondaryLaunchReceived?.Invoke(parsed.SanitizeForIpc());
+                    }
+                    catch
+                    {
+                        // 订阅者异常不得中断单实例监听循环。
+                    }
                 }
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 break;
             }
             catch
             {
-                await Task.Delay(150, cancellationToken).ConfigureAwait(false);
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    break;
+                }
+
+                try
+                {
+                    await Task.Delay(150, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
             }
         }
     }
 
+    internal static async Task<byte[]?> ReadBoundedPayloadAsync(
+        Stream stream,
+        int maxBytes,
+        CancellationToken cancellationToken)
+    {
+        using var ms = new MemoryStream();
+        var buffer = new byte[4096];
+        var total = 0;
+
+        while (true)
+        {
+            var read = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+            if (read == 0)
+            {
+                break;
+            }
+
+            total += read;
+            if (total > maxBytes)
+            {
+                return null;
+            }
+
+            ms.Write(buffer, 0, read);
+        }
+
+        return ms.ToArray();
+    }
+
+    private int _disposed;
+
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        if (IsPrimaryInstance && Environment.CurrentManagedThreadId == _mutexOwnerThreadId)
+        {
+            try
+            {
+                _instanceMutex?.ReleaseMutex();
+            }
+            catch
+            {
+                // 忽略重复释放。
+            }
+            _mutexOwnerThreadId = -1;
+        }
+
         try
         {
             _cts.Cancel();
@@ -123,19 +213,8 @@ public sealed class SingleInstancePipeService : IAsyncDisposable
             }
         }
 
-        if (IsPrimaryInstance)
-        {
-            try
-            {
-                _instanceMutex?.ReleaseMutex();
-            }
-            catch
-            {
-                // 忽略非持有线程释放。
-            }
-        }
-
         _instanceMutex?.Dispose();
+        _instanceMutex = null;
         _cts.Dispose();
     }
 }

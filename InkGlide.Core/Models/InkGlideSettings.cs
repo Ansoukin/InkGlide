@@ -703,6 +703,9 @@ public sealed class InkGlideSettings
     [JsonPropertyName("frandom.orchestration.followHostCourse")]
     public bool FRandomOrchestrationFollowHostCourse { get; set; }
 
+    [JsonPropertyName("frandom.orchestration.markHistory")]
+    public bool FRandomOrchestrationMarkHistory { get; set; }
+
     // 窗口与协同
     [JsonPropertyName("linkage.fabricBusEnabled")]
     public bool FabricBusEnabled { get; set; } = true;
@@ -851,11 +854,11 @@ public sealed class InkGlideSettings
             BoardsRootDir = defaultBoardsDir;
         }
 
-        ToolbarScale = Math.Clamp(ToolbarScale, 0.75, 1.80);
-        ToolbarOpacity = Math.Clamp(ToolbarOpacity, 0.50, 1.00);
+        ToolbarScale = ClampFinite(ToolbarScale, 0.75, 1.80, 1.10);
+        ToolbarOpacity = ClampFinite(ToolbarOpacity, 0.50, 1.00, 0.94);
         RadialBallSizeDip = Math.Clamp(RadialBallSizeDip, 44, 80);
         RadialRingRadiusDip = Math.Clamp(RadialRingRadiusDip, 84, 148);
-        RadialIdleOpacity = Math.Clamp(RadialIdleOpacity, 0.35, 1.00);
+        RadialIdleOpacity = ClampFinite(RadialIdleOpacity, 0.35, 1.00, 0.78);
         if (RadialSlots is null || RadialSlots.Count < 6 || RadialSlots.Count > 8)
         {
             RadialSlots = [.. DefaultRadialSlots];
@@ -905,7 +908,7 @@ public sealed class InkGlideSettings
                 .ToList();
         }
 
-        PalmAreaThresholdMm2 = Math.Clamp(PalmAreaThresholdMm2, 150.0, 1500.0);
+        PalmAreaThresholdMm2 = ClampFinite(PalmAreaThresholdMm2, 150.0, 1500.0, 420.0);
         TwoFingerPanZoom = TwoFingerTranslateEnabled || TwoFingerZoomEnabled || TwoFingerRotateEnabled;
         ShapeHoldDelayMs = Math.Clamp(ShapeHoldDelayMs, 200, 800);
         PerformanceIdleTextureReleaseSec = Math.Clamp(PerformanceIdleTextureReleaseSec, 0, 300);
@@ -945,6 +948,9 @@ public sealed class InkGlideSettings
 
         AccountAvatarPath = (AccountAvatarPath ?? string.Empty).Trim();
     }
+
+    private static double ClampFinite(double value, double min, double max, double fallback) =>
+        double.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;
 
     public static string GenerateDefaultAccountUid() =>
         $"10{Random.Shared.Next(100000, 999999)}";

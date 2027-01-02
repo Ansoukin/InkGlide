@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using ClassIsland.Suite.Protocol.Storage;
@@ -13,6 +14,9 @@ namespace InkGlide.FRandom.Services;
 /// </summary>
 public sealed class FRandomStoreService
 {
+    private const long MaxAvatarFileBytes = 20 * 1024 * 1024;
+    private const long MaxAudioFileBytes = 50 * 1024 * 1024;
+
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
         WriteIndented = true,
@@ -31,6 +35,7 @@ public sealed class FRandomStoreService
 
     private readonly InkGlidePathResolver _paths;
     private readonly InkGlideSettingsService _settingsService;
+    private readonly List<string> _corruptBackupPaths = [];
 
     public string RostersJsonPath => Path.Combine(_paths.RostersDirectory, "rosters.json");
     public string PoolsJsonPath => Path.Combine(_paths.LotteriesDirectory, "pools.json");
@@ -43,6 +48,7 @@ public sealed class FRandomStoreService
     public List<DrawHistoryEntry> History { get; private set; } = [];
     public AnnouncementTextLibrary TextLibrary { get; private set; } = new();
     public List<OrchestrationProfile> OrchestrationProfiles { get; private set; } = [];
+    public IReadOnlyList<string> LastCorruptBackupPaths => _corruptBackupPaths;
 
     public event Action? DataChanged;
 
@@ -58,34 +64,47 @@ public sealed class FRandomStoreService
         Directory.CreateDirectory(Path.GetDirectoryName(HistoryJsonPath)!);
         Directory.CreateDirectory(Path.GetDirectoryName(TextLibraryJsonPath)!);
         Directory.CreateDirectory(Path.GetDirectoryName(OrchestrationJsonPath)!);
+        _corruptBackupPaths.Clear();
 
-        Rosters = await ReadJsonOrDefaultAsync<List<ClassRoster>>(RostersJsonPath, cancellationToken)
-            .ConfigureAwait(false) ?? [];
-        await SyncDefaultRosterFromPlainTextAsync(cancellationToken).ConfigureAwait(false);
+        var rostersRead = await ReadJsonSafeAsync<List<ClassRoster>>(RostersJsonPath, cancellationToken)
+            .ConfigureAwait(false);
+        Rosters = rostersRead.Value ?? [];
+        await SyncDefaultRosterFromPlainTextAsync(
+            cancellationToken,
+            allowPersistSampleIfEmpty: !rostersRead.HadIoFailure).ConfigureAwait(false);
 
-        Pools = await ReadJsonOrDefaultAsync<List<LotteryPool>>(PoolsJsonPath, cancellationToken)
-            .ConfigureAwait(false) ?? [];
+        var poolsRead = await ReadJsonSafeAsync<List<LotteryPool>>(PoolsJsonPath, cancellationToken)
+            .ConfigureAwait(false);
+        Pools = poolsRead.Value ?? [];
         if (Pools.Count == 0)
         {
             Pools.Add(CreateDefaultPool());
-            await SavePoolsAsync(cancellationToken).ConfigureAwait(false);
+            if (!poolsRead.HadIoFailure)
+            {
+                await SavePoolsAsync(cancellationToken).ConfigureAwait(false);
+            }
         }
 
-        History = await ReadJsonOrDefaultAsync<List<DrawHistoryEntry>>(HistoryJsonPath, cancellationToken)
-            .ConfigureAwait(false) ?? [];
+        var historyRead = await ReadJsonSafeAsync<List<DrawHistoryEntry>>(HistoryJsonPath, cancellationToken)
+            .ConfigureAwait(false);
+        History = historyRead.Value ?? [];
         PruneExpiredHistory(_settingsService.Current.FRandomHistoryRetentionDays);
 
-        TextLibrary = await ReadJsonOrDefaultAsync<AnnouncementTextLibrary>(TextLibraryJsonPath, cancellationToken)
-            .ConfigureAwait(false) ?? new AnnouncementTextLibrary();
+        var textLibRead = await ReadJsonSafeAsync<AnnouncementTextLibrary>(TextLibraryJsonPath, cancellationToken)
+            .ConfigureAwait(false);
+        TextLibrary = textLibRead.Value ?? new AnnouncementTextLibrary();
 
-        OrchestrationProfiles = await ReadJsonOrDefaultAsync<List<OrchestrationProfile>>(OrchestrationJsonPath, cancellationToken)
-            .ConfigureAwait(false) ?? [new OrchestrationProfile()];
+        var orchRead = await ReadJsonSafeAsync<List<OrchestrationProfile>>(OrchestrationJsonPath, cancellationToken)
+            .ConfigureAwait(false);
+        OrchestrationProfiles = orchRead.Value ?? [new OrchestrationProfile()];
     }
 
     /// <summary>
     /// 与 <c>&lt;DataDir&gt;\rosters\default.txt</c> 保持双向兼容同步（确保宿主中央控制页改名立即生效）。
     /// </summary>
-    public async Task SyncDefaultRosterFromPlainTextAsync(CancellationToken cancellationToken = default)
+    public async Task SyncDefaultRosterFromPlainTextAsync(
+        CancellationToken cancellationToken = default,
+        bool allowPersistSampleIfEmpty = true)
     {
         var defaultRoster = Rosters.FirstOrDefault(r => string.Equals(r.RosterId, "default", StringComparison.OrdinalIgnoreCase));
         if (defaultRoster is null)
@@ -134,7 +153,7 @@ public sealed class FRandomStoreService
         }
         else if (defaultRoster.Students.Count == 0)
         {
-            // 初次空名册时提供清晰示例，避免教师打开即面对空白困惑；随时可一键覆盖导入
+            // 初次空名册时提供示例数据，便于首次直接使用。
             defaultRoster.Students =
             [
                 new StudentRecord { Id = "01", Name = "林悦", Gender = "女", Group = "第一组" },
@@ -144,7 +163,10 @@ public sealed class FRandomStoreService
                 new StudentRecord { Id = "05", Name = "许嘉豪", Gender = "男", Group = "第三组" },
                 new StudentRecord { Id = "06", Name = "叶知秋", Gender = "女", Group = "第三组" }
             ];
-            await SaveRostersAsync(syncDefaultPlainText: true, cancellationToken).ConfigureAwait(false);
+            if (allowPersistSampleIfEmpty)
+            {
+                await SaveRostersAsync(syncDefaultPlainText: true, cancellationToken).ConfigureAwait(false);
+            }
         }
     }
 
@@ -290,7 +312,7 @@ public sealed class FRandomStoreService
         IReadOnlyList<BatchAvatarMatchPreview> matches,
         CancellationToken cancellationToken = default)
     {
-        var avatarStoreDir = Path.Combine(_paths.FRandomDirectory, "avatars", roster.RosterId);
+        var avatarStoreDir = ResolveSafeStoreDirectory(Path.Combine(_paths.FRandomDirectory, "avatars"), roster.RosterId);
         Directory.CreateDirectory(avatarStoreDir);
 
         var applied = 0;
@@ -298,6 +320,9 @@ public sealed class FRandomStoreService
         {
             if (!match.Selected || !File.Exists(match.SourceFilePath)) continue;
             var ext = Path.GetExtension(match.SourceFilePath);
+            if (!SupportedImageExts.Contains(ext, StringComparer.OrdinalIgnoreCase)) continue;
+            if (new FileInfo(match.SourceFilePath).Length > MaxAvatarFileBytes) continue;
+
             var safeStem = SanitizeFileStem($"{match.Student.Id}_{match.Student.Name}");
             var destFile = Path.Combine(avatarStoreDir, $"{safeStem}{ext}");
             if (!string.Equals(Path.GetFullPath(match.SourceFilePath), Path.GetFullPath(destFile), StringComparison.OrdinalIgnoreCase))
@@ -330,9 +355,15 @@ public sealed class FRandomStoreService
             return null;
         }
 
-        var avatarStoreDir = Path.Combine(_paths.FRandomDirectory, "avatars", roster.RosterId);
-        Directory.CreateDirectory(avatarStoreDir);
         var ext = Path.GetExtension(sourceImagePath);
+        if (!SupportedImageExts.Contains(ext, StringComparer.OrdinalIgnoreCase) ||
+            new FileInfo(sourceImagePath).Length > MaxAvatarFileBytes)
+        {
+            return student.AvatarPath;
+        }
+
+        var avatarStoreDir = ResolveSafeStoreDirectory(Path.Combine(_paths.FRandomDirectory, "avatars"), roster.RosterId);
+        Directory.CreateDirectory(avatarStoreDir);
         var safeStem = SanitizeFileStem($"{student.Id}_{student.Name}");
         var destFile = Path.Combine(avatarStoreDir, $"{safeStem}{ext}");
         if (!string.Equals(Path.GetFullPath(sourceImagePath), Path.GetFullPath(destFile), StringComparison.OrdinalIgnoreCase))
@@ -359,12 +390,13 @@ public sealed class FRandomStoreService
         }
 
         var ext = Path.GetExtension(sourceAudioPath);
-        if (!SupportedAudioExts.Contains(ext, StringComparer.OrdinalIgnoreCase))
+        if (!SupportedAudioExts.Contains(ext, StringComparer.OrdinalIgnoreCase) ||
+            new FileInfo(sourceAudioPath).Length > MaxAudioFileBytes)
         {
             return student.CustomAudioPath;
         }
 
-        var audioStoreDir = Path.Combine(_paths.FRandomDirectory, "audio", "students", roster.RosterId);
+        var audioStoreDir = ResolveSafeStoreDirectory(Path.Combine(_paths.FRandomDirectory, "audio", "students"), roster.RosterId);
         Directory.CreateDirectory(audioStoreDir);
         var safeStem = SanitizeFileStem($"{student.Id}_{student.Name}");
         var destFile = Path.Combine(audioStoreDir, $"{safeStem}{ext}");
@@ -530,7 +562,7 @@ public sealed class FRandomStoreService
                 id = autoSeq.ToString("D2");
                 name = cols[0];
             }
-            else if (cols[0].All(char.IsDigit))
+            else if (cols[0].Length > 0 && cols[0].All(char.IsDigit))
             {
                 id = cols[0];
                 name = cols[1];
@@ -575,12 +607,13 @@ public sealed class FRandomStoreService
         {
             var names = string.Join(" / ", h.Items.Select(i => i.DisplayName));
             var digest = h.VerifiableProof?.ResultDigestSha256 ?? "-";
+            var algo = h.IsOrchestrated ? $"{h.AlgorithmLabel}（演示批次）" : h.AlgorithmLabel;
             sb.AppendLine(string.Join(",",
-                EscapeCsv(h.TimestampUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")),
+                EscapeCsv(h.TimestampUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)),
                 EscapeCsv(h.Mode.ToString()),
                 EscapeCsv(h.SourceName),
                 EscapeCsv(h.SubjectName ?? "-"),
-                EscapeCsv(h.AlgorithmLabel),
+                EscapeCsv(algo),
                 EscapeCsv(names),
                 EscapeCsv(digest)));
         }
@@ -600,7 +633,7 @@ public sealed class FRandomStoreService
                 EscapeCsv(s.Name),
                 EscapeCsv(s.Gender),
                 EscapeCsv(s.Group),
-                s.Weight.ToString("0.##"),
+                s.Weight.ToString("0.##", CultureInfo.InvariantCulture),
                 s.IsActive ? "是" : "否"));
         }
 
@@ -627,31 +660,124 @@ public sealed class FRandomStoreService
         ]
     };
 
-    private static string EscapeCsv(string value)
+    private static string ResolveSafeStoreDirectory(string rootDir, string? segment)
     {
-        if (value.Contains(',') || value.Contains('"') || value.Contains('\n'))
+        var safeSegment = SanitizePathSegment(segment);
+        var fullRoot = Path.GetFullPath(rootDir);
+        var combined = Path.GetFullPath(Path.Combine(fullRoot, safeSegment));
+        var rootWithSep = fullRoot.EndsWith(Path.DirectorySeparatorChar)
+            ? fullRoot
+            : fullRoot + Path.DirectorySeparatorChar;
+        if (!combined.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase))
         {
-            return $"\"{value.Replace("\"", "\"\"")}\"";
+            return Path.Combine(fullRoot, "default");
         }
 
-        return value;
+        return combined;
     }
 
-    private static async Task<T?> ReadJsonOrDefaultAsync<T>(string path, CancellationToken cancellationToken)
+    private static string SanitizePathSegment(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return "default";
+        }
+
+        var invalid = Path.GetInvalidFileNameChars();
+        var sb = new StringBuilder(raw.Length);
+        foreach (var ch in raw.Trim())
+        {
+            if (ch is '/' or '\\' or ':' || invalid.Contains(ch))
+            {
+                sb.Append('_');
+            }
+            else
+            {
+                sb.Append(ch);
+            }
+        }
+
+        var cleaned = sb.ToString().Replace("..", "_", StringComparison.Ordinal).Trim('.', '_', ' ');
+        return string.IsNullOrEmpty(cleaned) ? "default" : cleaned;
+    }
+
+    public static string EscapeCsv(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return string.Empty;
+        }
+
+        var safe = value;
+        var first = safe[0];
+        if (first is '=' or '+' or '@' or '\t' or '\r' ||
+            (first == '-' && safe.Length > 1))
+        {
+            safe = "'" + safe;
+        }
+
+        if (safe.Contains(',') || safe.Contains('"') || safe.Contains('\n') || safe.Contains('\r'))
+        {
+            return $"\"{safe.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
+        }
+
+        return safe;
+    }
+
+    private readonly record struct JsonReadOutcome<T>(T? Value, bool HadCorruptFile, bool HadIoFailure);
+
+    private async Task<JsonReadOutcome<T>> ReadJsonSafeAsync<T>(string path, CancellationToken cancellationToken)
     {
         if (!File.Exists(path))
         {
-            return default;
+            return new JsonReadOutcome<T>(default, false, false);
         }
 
         try
         {
             var raw = await File.ReadAllTextAsync(path, Encoding.UTF8, cancellationToken).ConfigureAwait(false);
-            return JsonSerializer.Deserialize<T>(raw, JsonOpts);
+            var parsed = JsonSerializer.Deserialize<T>(raw, JsonOpts);
+            if (parsed is null)
+            {
+                BackupCorruptFile(path);
+                return new JsonReadOutcome<T>(default, true, false);
+            }
+
+            return new JsonReadOutcome<T>(parsed, false, false);
+        }
+        catch (JsonException)
+        {
+            BackupCorruptFile(path);
+            return new JsonReadOutcome<T>(default, true, false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new JsonReadOutcome<T>(default, false, true);
         }
         catch
         {
-            return default;
+            BackupCorruptFile(path);
+            return new JsonReadOutcome<T>(default, true, false);
+        }
+    }
+
+    private void BackupCorruptFile(string path)
+    {
+        try
+        {
+            if (!File.Exists(path))
+            {
+                return;
+            }
+
+            var stamp = DateTime.UtcNow.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
+            var backupPath = $"{path}.corrupt-{stamp}.bak";
+            File.Copy(path, backupPath, overwrite: true);
+            _corruptBackupPaths.Add(backupPath);
+        }
+        catch
+        {
+            // 备份失败时跳过，不中断主加载流程。
         }
     }
 

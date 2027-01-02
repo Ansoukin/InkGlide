@@ -16,11 +16,17 @@ namespace InkGlide.Core.Services;
 /// </summary>
 public sealed class InkGlideFabricBusService : IAsyncDisposable
 {
+    private static readonly HashSet<string> RegisteredCapabilityIds =
+        InkGlideCapabilitiesCatalog.BuildCapabilities()
+            .Select(c => c.Id)
+            .ToHashSet(StringComparer.Ordinal);
+
     private readonly InkGlidePathResolver _paths;
     private readonly InkGlideSettingsService _settingsService;
     private readonly ILogger<InkGlideFabricBusService> _logger;
     private readonly SuiteRegistryStore _registryStore = new();
     private readonly List<Func<IReadOnlyList<SuiteWindowState>>> _windowProviders = [];
+    private readonly object _lifecycleSync = new();
 
     private SuiteBusClient? _client;
     private bool _started;
@@ -65,18 +71,17 @@ public sealed class InkGlideFabricBusService : IAsyncDisposable
     }
 
     /// <summary>
-    /// 原子登记套件注册表，并在设置允许时启动 Fabric Bus 后台长连循环。
+    /// 在联动开启时登记套件注册表并启动 Fabric Bus 后台长连循环。
     /// </summary>
     public async Task InitializeAndStartAsync(CancellationToken cancellationToken = default)
     {
-        await RegisterSuiteEntryAsync(cancellationToken).ConfigureAwait(false);
-
         if (!_settingsService.Current.FabricBusEnabled)
         {
             _logger.LogInformation("ClassFabric 联动已关闭，当前独立运行。");
             return;
         }
 
+        await RegisterSuiteEntryAsync(cancellationToken).ConfigureAwait(false);
         EnsureStarted();
     }
 
@@ -108,14 +113,20 @@ public sealed class InkGlideFabricBusService : IAsyncDisposable
 
     public void EnsureStarted()
     {
-        if (_started)
+        SuiteBusClient clientToStart;
+        lock (_lifecycleSync)
         {
-            return;
+            if (_started)
+            {
+                return;
+            }
+
+            _started = true;
+            clientToStart = CreateClient();
+            _client = clientToStart;
         }
 
-        _started = true;
-        _client = CreateClient();
-        _client.StateChanged += state =>
+        clientToStart.StateChanged += state =>
         {
             if (_lastLoggedState != state)
             {
@@ -143,52 +154,63 @@ public sealed class InkGlideFabricBusService : IAsyncDisposable
 
             ConnectionStateChanged?.Invoke(state);
         };
-        _client.Synchronized += snapshot =>
+        clientToStart.Synchronized += snapshot =>
         {
             LatestHostAppearance = snapshot.Appearance;
             LatestIslandBounds = snapshot.Island;
             LatestLessons = snapshot.Lessons;
             HostSynchronized?.Invoke(snapshot);
         };
-        _client.AppearanceChanged += appearance =>
+        clientToStart.AppearanceChanged += appearance =>
         {
             LatestHostAppearance = appearance;
             HostAppearanceChanged?.Invoke(appearance);
         };
-        _client.IslandBoundsChanged += bounds =>
+        clientToStart.IslandBoundsChanged += bounds =>
         {
             LatestIslandBounds = bounds;
             IslandBoundsChanged?.Invoke(bounds);
         };
-        _client.ZOrderBatchReceived += directive => ZOrderBatchReceived?.Invoke(directive);
-        _client.LessonsStateChanged += lessons =>
+        clientToStart.ZOrderBatchReceived += directive => ZOrderBatchReceived?.Invoke(directive);
+        clientToStart.LessonsStateChanged += lessons =>
         {
             LatestLessons = lessons;
             LessonsStateChanged?.Invoke(lessons);
         };
 
-        _client.ConfigSnapshotHandler = async ct => await _settingsService.GetSuiteSnapshotAsync(ct).ConfigureAwait(false);
-        _client.ConfigPatchHandler = HandleConfigPatchAsync;
-        _client.ActionInvokeHandler = HandleActionInvokeAsync;
-        _client.BackupPrepareHandler = HandleBackupPrepareAsync;
-        _client.PrepareUpdateHandler = HandleLifecyclePrepareAsync;
-        _client.PrepareRestoreHandler = HandleLifecyclePrepareAsync;
+        clientToStart.ConfigSnapshotHandler = HandleConfigSnapshotAsync;
+        clientToStart.ConfigPatchHandler = HandleConfigPatchAsync;
+        clientToStart.ActionInvokeHandler = HandleActionInvokeAsync;
+        clientToStart.BackupPrepareHandler = HandleBackupPrepareAsync;
+        clientToStart.PrepareUpdateHandler = HandleLifecyclePrepareAsync;
+        clientToStart.PrepareRestoreHandler = HandleLifecyclePrepareAsync;
 
-        _client.Start();
+        clientToStart.Start();
     }
 
     public async Task SetEnabledAsync(bool enabled)
     {
         if (enabled)
         {
+            await RegisterSuiteEntryAsync(CancellationToken.None).ConfigureAwait(false);
             EnsureStarted();
             return;
         }
 
-        if (_client is { } existing)
+        SuiteBusClient? existing;
+        lock (_lifecycleSync)
         {
+            existing = _client;
             _client = null;
             _started = false;
+            _lastLoggedState = null;
+            LatestHostAppearance = null;
+            LatestIslandBounds = null;
+            LatestLessons = null;
+        }
+
+        if (existing is not null)
+        {
             await existing.DisposeAsync().ConfigureAwait(false);
             ConnectionStateChanged?.Invoke(SuiteClientConnectionState.StandaloneIdle);
         }
@@ -511,27 +533,66 @@ public sealed class InkGlideFabricBusService : IAsyncDisposable
             [InkGlideCapabilitiesCatalog.StateFRandomOpen] = _frandomOpen ? "true" : "false"
         };
 
-    private async ValueTask<SuiteConfigPatchResponse> HandleConfigPatchAsync(
+    internal async ValueTask<SuiteConfigSnapshot> HandleConfigSnapshotAsync(CancellationToken cancellationToken)
+    {
+        var settings = _settingsService.Current;
+        if (!settings.FabricBusEnabled || !settings.AllowHostConfigControl)
+        {
+            throw new ClassIsland.Suite.Protocol.Rpc.SuiteRpcException(
+                SuiteErrorCodes.UnauthorizedPeer,
+                "用户已关闭允许 ClassFabric 读取或集中调整 InkGlide 高频设置。");
+        }
+
+        return await _settingsService.GetSuiteSnapshotAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    internal async ValueTask<SuiteConfigPatchResponse> HandleConfigPatchAsync(
         SuiteConfigPatchRequest request,
         CancellationToken cancellationToken)
     {
-        if (!_settingsService.Current.AllowHostConfigControl)
+        ArgumentNullException.ThrowIfNull(request);
+
+        var settings = _settingsService.Current;
+        if (!settings.FabricBusEnabled || !settings.AllowHostConfigControl)
         {
             throw new ClassIsland.Suite.Protocol.Rpc.SuiteRpcException(
                 SuiteErrorCodes.UnauthorizedPeer,
                 "用户已关闭允许 ClassFabric 集中调整 InkGlide 高频设置。");
         }
 
+        if (request.Patch is not null)
+        {
+            foreach (var key in request.Patch.Keys)
+            {
+                if (!InkGlideSettingsService.HostControllableSettingKeys.Contains(key))
+                {
+                    _logger.LogWarning("已拒绝宿主写入非白名单配置键：{Key}", key);
+                    throw new ClassIsland.Suite.Protocol.Rpc.SuiteRpcException(
+                        SuiteErrorCodes.UnauthorizedPeer,
+                        $"配置键 \"{key}\" 不允许通过宿主远程修改。");
+                }
+            }
+        }
+
         return await _settingsService.ApplySuitePatchAsync(request, cancellationToken).ConfigureAwait(false);
     }
 
-    private async ValueTask<SuiteActionInvokeResponse> HandleActionInvokeAsync(
+    internal async ValueTask<SuiteActionInvokeResponse> HandleActionInvokeAsync(
         SuiteActionInvokeRequest request,
         CancellationToken cancellationToken)
     {
-        if (!_settingsService.Current.AllowHostAutomation)
+        ArgumentNullException.ThrowIfNull(request);
+
+        var settings = _settingsService.Current;
+        if (!settings.FabricBusEnabled || !settings.AllowHostAutomation)
         {
             return new SuiteActionInvokeResponse(false, Error: "用户已关闭 ClassFabric 自动化调度。");
+        }
+
+        if (string.IsNullOrWhiteSpace(request.ActionId) || !RegisteredCapabilityIds.Contains(request.ActionId))
+        {
+            _logger.LogWarning("已拒绝未知的宿主动作调用：{ActionId}", request.ActionId);
+            return new SuiteActionInvokeResponse(false, Error: $"未注册的宿主动作：{request.ActionId}");
         }
 
         if (ActionRequested is not null)
@@ -539,26 +600,37 @@ public sealed class InkGlideFabricBusService : IAsyncDisposable
             return await ActionRequested(request, cancellationToken).ConfigureAwait(false);
         }
 
-        return new SuiteActionInvokeResponse(true);
+        return new SuiteActionInvokeResponse(false, Error: "应用尚未就绪，暂无法执行宿主动作。");
     }
 
-    private async ValueTask<SuiteBackupPrepareResponse> HandleBackupPrepareAsync(CancellationToken cancellationToken)
+    internal async ValueTask<SuiteBackupPrepareResponse> HandleBackupPrepareAsync(CancellationToken cancellationToken)
     {
+        var settings = _settingsService.Current;
+        if (!settings.FabricBusEnabled || !settings.BackupIncludeInHostWebDav)
+        {
+            return new SuiteBackupPrepareResponse(false, []);
+        }
+
         await _settingsService.SaveAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
         return new SuiteBackupPrepareResponse(true, InkGlideCapabilitiesCatalog.BackupIncludePatterns);
     }
 
-    private async ValueTask<SuiteLifecyclePrepareResponse> HandleLifecyclePrepareAsync(
+    internal async ValueTask<SuiteLifecyclePrepareResponse> HandleLifecyclePrepareAsync(
         SuiteLifecyclePrepareRequest request,
         CancellationToken cancellationToken)
     {
+        if (!_settingsService.Current.FabricBusEnabled)
+        {
+            return new SuiteLifecyclePrepareResponse(false);
+        }
+
         await _settingsService.SaveAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
         if (PrepareLifecycleRequested is not null)
         {
             return await PrepareLifecycleRequested(request, cancellationToken).ConfigureAwait(false);
         }
 
-        return new SuiteLifecyclePrepareResponse(true);
+        return new SuiteLifecyclePrepareResponse(false);
     }
 
     private string ComputeSchemaHash()
@@ -581,9 +653,20 @@ public sealed class InkGlideFabricBusService : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (_client is { } existing)
+        SuiteBusClient? existing;
+        lock (_lifecycleSync)
         {
+            existing = _client;
             _client = null;
+            _started = false;
+            _lastLoggedState = null;
+            LatestHostAppearance = null;
+            LatestIslandBounds = null;
+            LatestLessons = null;
+        }
+
+        if (existing is not null)
+        {
             await existing.DisposeAsync().ConfigureAwait(false);
         }
     }

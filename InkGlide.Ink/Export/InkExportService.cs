@@ -12,6 +12,8 @@ namespace InkGlide.Ink.Export;
 /// </summary>
 public static class InkExportService
 {
+    private const int MaxLongPngHeightPx = 32768;
+
     public static byte[] RenderPageToPngBytes(
         InkDocumentSession session,
         InkGlideSettings settings,
@@ -20,11 +22,15 @@ public static class InkExportService
         bool drawOpaqueBackground = true,
         SKBitmap? customBackground = null)
     {
-        using var surface = SKSurface.Create(new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul));
+        var safeW = Math.Max(1, width);
+        var safeH = Math.Max(1, height);
+        using var surface = SKSurface.Create(new SKImageInfo(safeW, safeH, SKColorType.Bgra8888, SKAlphaType.Premul))
+            ?? throw new InvalidOperationException($"无法分配 {safeW}x{safeH} 导出画布。");
         using var renderer = new InkSkiaRenderer();
-        renderer.RenderPage(surface.Canvas, width, height, session, settings, drawOpaqueBackground, customBackground);
+        renderer.RenderPage(surface.Canvas, safeW, safeH, session, settings, drawOpaqueBackground, customBackground);
         using var image = surface.Snapshot();
-        using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+        using var data = image.Encode(SKEncodedImageFormat.Png, 100)
+            ?? throw new InvalidOperationException("PNG 编码失败。");
         return data.ToArray();
     }
 
@@ -52,9 +58,17 @@ public static class InkExportService
         EnsureParentDirectory(outputPath);
         var savedIdx = session.CurrentPageIndex;
         var count = Math.Max(1, session.Pages.Count);
-        var totalHeight = pageHeight * count;
+        var safePageW = Math.Max(1, pageWidth);
+        var safePageH = Math.Max(1, pageHeight);
+        var totalHeightLong = (long)safePageH * count;
+        if (totalHeightLong > MaxLongPngHeightPx)
+        {
+            throw new InvalidOperationException($"长图总高度 {totalHeightLong}px 超过上限 {MaxLongPngHeightPx}px，请改用 PDF 导出。");
+        }
 
-        using var surface = SKSurface.Create(new SKImageInfo(pageWidth, totalHeight, SKColorType.Bgra8888, SKAlphaType.Premul));
+        var totalHeight = (int)totalHeightLong;
+        using var surface = SKSurface.Create(new SKImageInfo(safePageW, totalHeight, SKColorType.Bgra8888, SKAlphaType.Premul))
+            ?? throw new InvalidOperationException($"无法分配 {safePageW}x{totalHeight} 长图画布。");
         using var renderer = new InkSkiaRenderer();
         try
         {
@@ -62,15 +76,16 @@ public static class InkExportService
             {
                 session.SelectPage(i);
                 surface.Canvas.Save();
-                surface.Canvas.ClipRect(new SKRect(0, i * pageHeight, pageWidth, (i + 1) * pageHeight));
-                surface.Canvas.Translate(0, i * pageHeight);
-                renderer.RenderPage(surface.Canvas, pageWidth, pageHeight, session, settings, drawOpaqueBackground: true);
+                surface.Canvas.ClipRect(new SKRect(0, i * safePageH, safePageW, (i + 1) * safePageH));
+                surface.Canvas.Translate(0, i * safePageH);
+                renderer.RenderPage(surface.Canvas, safePageW, safePageH, session, settings, drawOpaqueBackground: true);
                 surface.Canvas.Restore();
             }
 
             using var image = surface.Snapshot();
-            using var data = image.Encode(SKEncodedImageFormat.Png, 95);
-            using var fs = File.OpenWrite(outputPath);
+            using var data = image.Encode(SKEncodedImageFormat.Png, 95)
+                ?? throw new InvalidOperationException("长图 PNG 编码失败。");
+            using var fs = File.Create(outputPath);
             data.SaveTo(fs);
         }
         finally
@@ -135,7 +150,8 @@ public static class InkExportService
             }
 
             using var image = SKImage.FromBitmap(target);
-            using var data = image.Encode(SKEncodedImageFormat.Png, 95);
+            using var data = image.Encode(SKEncodedImageFormat.Png, 95)
+                ?? throw new InvalidOperationException("BGRA 图像 PNG 编码失败。");
             return data.ToArray();
         }
         finally
@@ -146,9 +162,18 @@ public static class InkExportService
 
     public static SKBitmap CreateBitmapFromBgra(int width, int height, byte[] bgraPixels)
     {
+        ArgumentNullException.ThrowIfNull(bgraPixels);
+        if (width <= 0 || height <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(width), "位图尺寸必须为正整数。");
+        }
+
         var bmp = new SKBitmap(new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul));
         var ptr = bmp.GetPixels();
-        System.Runtime.InteropServices.Marshal.Copy(bgraPixels, 0, ptr, Math.Min(bgraPixels.Length, bmp.ByteCount));
+        if (ptr != nint.Zero && bgraPixels.Length > 0)
+        {
+            System.Runtime.InteropServices.Marshal.Copy(bgraPixels, 0, ptr, Math.Min(bgraPixels.Length, bmp.ByteCount));
+        }
         return bmp;
     }
 

@@ -37,29 +37,30 @@ public static class OrchestrationDrawEngine
             return new OrchestrationDrawResult(false, [], false, string.Empty);
         }
 
-        // 检查方案是否真正在当前候选池上有任何生效规则，避免无意义的空介入
-        var candidateNames = active.Select(s => s.Name.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var hasExcludedHit = profile.EnableExcluded && profile.ExcludedTargetNames.Any(candidateNames.Contains);
-        var hasDeferredHit = profile.EnableDeferred && profile.DeferredTargetNames.Any(candidateNames.Contains);
-        var hasGuaranteedHit = profile.EnableGuaranteed && profile.GuaranteedTargetNames.Any(candidateNames.Contains);
-        var hasQueueHit = profile.EnableOrderedQueue &&
-                          profile.OrderedTargetNames.Count > 0 &&
-                          (profile.LoopSequence || profile.CursorIndex < profile.OrderedTargetNames.Count) &&
-                          profile.OrderedTargetNames.Any(candidateNames.Contains);
-        var hasWeightHit = profile.EnableHiddenWeights &&
-                           profile.HiddenMultipliers.Any(kv =>
-                               candidateNames.Contains(kv.Key) && Math.Abs(kv.Value - 1.0) > 0.0001);
-
-        if (!hasExcludedHit && !hasDeferredHit && !hasGuaranteedHit && !hasQueueHit && !hasWeightHit)
-        {
-            return new OrchestrationDrawResult(false, [], false, string.Empty);
-        }
-
         var autoReset = false;
         var workingPool = PrepareWorkingPool(roster, active, requestedCount, settings, out autoReset);
         if (autoReset && profile.AutoClearDeferOnRoundReset && profile.DeferredTargetNames.Count > 0)
         {
             profile.DeferredTargetNames.Clear();
+        }
+
+        // 基于实际参与本轮抽取的工作池评估规则是否真实介入，避免已抽成员空耗预算
+        var workingNames = workingPool.Select(s => s.Name.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var hasExcludedHit = profile.EnableExcluded && profile.ExcludedTargetNames.Any(workingNames.Contains);
+        var hasDeferredHit = profile.EnableDeferred && profile.DeferredTargetNames.Any(workingNames.Contains);
+        var hasGuaranteedHit = profile.EnableGuaranteed && profile.GuaranteedTargetNames.Any(workingNames.Contains);
+        var hasQueueHit = !profile.EnableGuaranteed &&
+                          profile.EnableOrderedQueue &&
+                          profile.OrderedTargetNames.Count > 0 &&
+                          (profile.LoopSequence || profile.CursorIndex < profile.OrderedTargetNames.Count) &&
+                          profile.OrderedTargetNames.Any(workingNames.Contains);
+        var hasWeightHit = profile.EnableHiddenWeights &&
+                           profile.HiddenMultipliers.Any(kv =>
+                               workingNames.Contains(kv.Key) && double.IsFinite(kv.Value) && Math.Abs(kv.Value - 1.0) > 0.0001);
+
+        if (!hasExcludedHit && !hasDeferredHit && !hasGuaranteedHit && !hasQueueHit && !hasWeightHit)
+        {
+            return new OrchestrationDrawResult(false, [], autoReset, string.Empty);
         }
 
         var take = Math.Clamp(requestedCount, 1, workingPool.Count);
@@ -85,7 +86,7 @@ public static class OrchestrationDrawEngine
         var pickedRefs = new HashSet<StudentRecord>();
         var activeTags = new List<string>();
 
-        // 3. 前排优先组（必中名单 vs 固定出场队列，按互斥开关执行）
+        // 3. 前排优先组（必中名单优先于固定出场队列，与预览保持一致）
         if (profile.EnableGuaranteed && profile.GuaranteedTargetNames.Count > 0)
         {
             var guaranteedSet = profile.GuaranteedTargetNames.ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -209,17 +210,21 @@ public static class OrchestrationDrawEngine
             eligible.Add(st);
         }
 
+        // 与 Draw 保持一致优先级：必中名单优先于固定队列
+        var guaranteedInPool = profile.EnableGuaranteed
+            ? eligible.Where(s => guaranteedSet.Contains(s.Name.Trim())).ToList()
+            : [];
+
         var hasActiveQueueFront = false;
-        // 若启用固定队列且队列内有下一位有效成员，首抽 100% 落在队首
-        if (profile.EnableOrderedQueue && profile.OrderedTargetNames.Count > 0)
+        if (guaranteedInPool.Count == 0 && profile.EnableOrderedQueue && profile.OrderedTargetNames.Count > 0)
         {
-            var eligibleByName = eligible.ToDictionary(s => s.Name.Trim(), s => s, StringComparer.OrdinalIgnoreCase);
+            var eligibleNames = eligible.Select(s => s.Name.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var queueOrder = new List<string>();
             var start = Math.Clamp(profile.CursorIndex, 0, profile.OrderedTargetNames.Count);
             for (var i = start; i < profile.OrderedTargetNames.Count; i++)
             {
                 var qn = profile.OrderedTargetNames[i].Trim();
-                if (eligibleByName.ContainsKey(qn) && !queueOrder.Contains(qn, StringComparer.OrdinalIgnoreCase))
+                if (eligibleNames.Contains(qn) && !queueOrder.Contains(qn, StringComparer.OrdinalIgnoreCase))
                 {
                     queueOrder.Add(qn);
                 }
@@ -230,7 +235,7 @@ public static class OrchestrationDrawEngine
                 for (var i = 0; i < start && i < profile.OrderedTargetNames.Count; i++)
                 {
                     var qn = profile.OrderedTargetNames[i].Trim();
-                    if (eligibleByName.ContainsKey(qn) && !queueOrder.Contains(qn, StringComparer.OrdinalIgnoreCase))
+                    if (eligibleNames.Contains(qn) && !queueOrder.Contains(qn, StringComparer.OrdinalIgnoreCase))
                     {
                         queueOrder.Add(qn);
                     }
@@ -250,8 +255,6 @@ public static class OrchestrationDrawEngine
             }
         }
 
-        // 若启用必中名单且池内存在必中成员，首抽仅在必中组内按隐藏倍率分配
-        var guaranteedInPool = eligible.Where(s => guaranteedSet.Contains(s.Name.Trim())).ToList();
         var probabilityPool = guaranteedInPool.Count > 0
             ? guaranteedInPool
             : eligible.Where(s => !result.ContainsKey(s.Name.Trim())).ToList();
@@ -261,7 +264,8 @@ public static class OrchestrationDrawEngine
         foreach (var st in probabilityPool)
         {
             var w = ComputeEffectiveWeight(roster, st, settings, profile, eligible);
-            weights[st.Name.Trim()] = w;
+            var nameKey = st.Name.Trim();
+            weights[nameKey] = weights.GetValueOrDefault(nameKey, 0.0) + w;
             if (w > 0) positiveSum += w;
         }
 
@@ -312,9 +316,13 @@ public static class OrchestrationDrawEngine
     public static double GetHiddenMultiplier(OrchestrationProfile profile, string studentName)
     {
         if (!profile.EnableHiddenWeights) return 1.0;
-        return profile.HiddenMultipliers.TryGetValue(studentName.Trim(), out var configured)
-            ? Math.Clamp(configured, 0.0, 100.0)
-            : 1.0;
+        if (profile.HiddenMultipliers.TryGetValue(studentName.Trim(), out var configured) &&
+            double.IsFinite(configured))
+        {
+            return Math.Clamp(configured, 0.0, 100.0);
+        }
+
+        return 1.0;
     }
 
     private static List<StudentRecord> PickByEffectiveWeights(
@@ -342,7 +350,7 @@ public static class OrchestrationDrawEngine
             remaining.Remove(chosen);
         }
 
-        // 若正权重候选不足，再从 0× 置底池按历史抽中最多优先（或随机）补足
+        // 若正权重候选不足，再从 0× 置底池按历史抽中最多优先补足
         if (picked.Count < count && zeroBottom.Count > 0)
         {
             var orderedZero = zeroBottom
@@ -368,7 +376,8 @@ public static class OrchestrationDrawEngine
         var hiddenMult = GetHiddenMultiplier(profile, student.Name);
         if (hiddenMult <= 0.00001) return 0.0;
 
-        var baseWeight = Math.Clamp(student.Weight, 0.05, 50.0);
+        var rawWeight = double.IsFinite(student.Weight) ? student.Weight : 1.0;
+        var baseWeight = Math.Clamp(rawWeight, 0.05, 50.0);
         if (settings.FRandomAlgorithm == FRandomAlgorithm.FairWeighted && referencePool.Count > 0)
         {
             var key = ClassRoster.GetStudentKey(student);
@@ -396,7 +405,8 @@ public static class OrchestrationDrawEngine
             }
         }
 
-        return Math.Max(0.0001, baseWeight * hiddenMult);
+        var result = baseWeight * hiddenMult;
+        return double.IsFinite(result) ? Math.Clamp(result, 0.0001, 1_000_000.0) : 0.0001;
     }
 
     private static List<StudentRecord> PrepareWorkingPool(
@@ -431,9 +441,15 @@ public static class OrchestrationDrawEngine
         var total = 0.0;
         for (var i = 0; i < items.Count; i++)
         {
-            var w = Math.Max(0.0001, weightSelector(items[i]));
+            var raw = weightSelector(items[i]);
+            var w = double.IsFinite(raw) ? Math.Clamp(raw, 0.0001, 1_000_000.0) : 0.0001;
             weights[i] = w;
             total += w;
+        }
+
+        if (!double.IsFinite(total) || total <= 0.0)
+        {
+            return items[RandomNumberGenerator.GetInt32(items.Count)];
         }
 
         Span<byte> buf = stackalloc byte[8];

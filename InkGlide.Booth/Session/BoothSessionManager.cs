@@ -93,10 +93,18 @@ public sealed class BoothSessionManager : IAsyncDisposable
     public bool IsStreaming => _activeBackend?.IsStreaming ?? false;
     public string CameraStatusMessage { get; private set; } = "尚未开启展台画面";
 
-    public InkDocumentSession ActiveInkSession =>
-        CurrentVirtualPageIndex >= 0 && CurrentVirtualPageIndex < _photoPages.Count
-            ? _photoPages[CurrentVirtualPageIndex].InkSession
-            : LiveInkSession;
+    public InkDocumentSession ActiveInkSession
+    {
+        get
+        {
+            var idx = CurrentVirtualPageIndex;
+            if (idx < 0) return LiveInkSession;
+            lock (_photoBitmapLock)
+            {
+                return idx < _photoPages.Count ? _photoPages[idx].InkSession : LiveInkSession;
+            }
+        }
+    }
 
     public event Action? FrameUpdated;
     public event Action? PagesChanged;
@@ -246,9 +254,13 @@ public sealed class BoothSessionManager : IAsyncDisposable
         var rotationSnapshot = LiveRotationDegrees;
         var mirrorHSnapshot = LiveMirrorHorizontal;
         var mirrorVSnapshot = LiveMirrorVertical;
-        var existingNames = new HashSet<string>(
-            _photoPages.Select(p => p.DisplayName).Where(n => !string.IsNullOrWhiteSpace(n)),
-            StringComparer.OrdinalIgnoreCase);
+        HashSet<string> existingNames;
+        lock (_photoBitmapLock)
+        {
+            existingNames = new HashSet<string>(
+                _photoPages.Select(p => p.DisplayName).Where(n => !string.IsNullOrWhiteSpace(n)),
+                StringComparer.OrdinalIgnoreCase);
+        }
 
         var builtPages = await Task.Run(() =>
         {
@@ -300,8 +312,12 @@ public sealed class BoothSessionManager : IAsyncDisposable
 
         if (builtPages.Count == 0) return 0;
 
-        var firstNewIndex = _photoPages.Count;
-        _photoPages.AddRange(builtPages);
+        int firstNewIndex;
+        lock (_photoBitmapLock)
+        {
+            firstNewIndex = _photoPages.Count;
+            _photoPages.AddRange(builtPages);
+        }
         if (_settings.BoothJumpToPhotoAfterCapture)
         {
             CurrentVirtualPageIndex = firstNewIndex;
@@ -394,9 +410,13 @@ public sealed class BoothSessionManager : IAsyncDisposable
 
     private BoothPhotoPage AddPhotoFromBitmap(SKBitmap rawBitmap, string? displayName, bool isImported)
     {
-        var usedNames = new HashSet<string>(
-            _photoPages.Select(p => p.DisplayName).Where(n => !string.IsNullOrWhiteSpace(n)),
-            StringComparer.OrdinalIgnoreCase);
+        HashSet<string> usedNames;
+        lock (_photoBitmapLock)
+        {
+            usedNames = new HashSet<string>(
+                _photoPages.Select(p => p.DisplayName).Where(n => !string.IsNullOrWhiteSpace(n)),
+                StringComparer.OrdinalIgnoreCase);
+        }
         var resolvedName = isImported
             ? ResolveUniqueDisplayName(displayName, usedNames)
             : $"拍摄 {++_captureSequence}";
@@ -411,11 +431,17 @@ public sealed class BoothSessionManager : IAsyncDisposable
             MirrorVertical = LiveMirrorVertical
         };
         RebuildPhotoPageProcessedBitmap(page);
-        _photoPages.Add(page);
+
+        int newIndex;
+        lock (_photoBitmapLock)
+        {
+            _photoPages.Add(page);
+            newIndex = _photoPages.Count - 1;
+        }
 
         if (_settings.BoothJumpToPhotoAfterCapture)
         {
-            CurrentVirtualPageIndex = _photoPages.Count - 1;
+            CurrentVirtualPageIndex = newIndex;
         }
 
         PagesChanged?.Invoke();
@@ -425,25 +451,31 @@ public sealed class BoothSessionManager : IAsyncDisposable
 
     public void SelectVirtualPage(int virtualIndex)
     {
-        CurrentVirtualPageIndex = Math.Clamp(virtualIndex, -1, _photoPages.Count - 1);
+        int maxIdx;
+        lock (_photoBitmapLock)
+        {
+            maxIdx = _photoPages.Count - 1;
+        }
+        CurrentVirtualPageIndex = Math.Clamp(virtualIndex, -1, maxIdx);
         PagesChanged?.Invoke();
         FrameUpdated?.Invoke();
     }
 
     public bool DeletePhotoPage(int photoIndex)
     {
-        if (photoIndex < 0 || photoIndex >= _photoPages.Count) return false;
-        BoothPhotoPage page;
+        int remainingCount;
         lock (_photoBitmapLock)
         {
-            page = _photoPages[photoIndex];
+            if (photoIndex < 0 || photoIndex >= _photoPages.Count) return false;
+            var page = _photoPages[photoIndex];
             _photoPages.RemoveAt(photoIndex);
             page.Dispose();
+            remainingCount = _photoPages.Count;
         }
 
-        if (CurrentVirtualPageIndex >= _photoPages.Count)
+        if (CurrentVirtualPageIndex >= remainingCount)
         {
-            CurrentVirtualPageIndex = _photoPages.Count - 1;
+            CurrentVirtualPageIndex = remainingCount - 1;
         }
 
         PagesChanged?.Invoke();
@@ -473,17 +505,21 @@ public sealed class BoothSessionManager : IAsyncDisposable
 
     public byte[]? CreatePhotoThumbnailPng(int photoIndex, int maxWidth = 220)
     {
-        if (photoIndex < 0 || photoIndex >= _photoPages.Count) return null;
-        var page = _photoPages[photoIndex];
-        if (page.CachedThumbnailPng is { Length: > 0 } cached)
+        lock (_photoBitmapLock)
         {
-            return cached;
-        }
+            if (photoIndex < 0 || photoIndex >= _photoPages.Count) return null;
+            var page = _photoPages[photoIndex];
+            if (page.CachedThumbnailPng is { Length: > 0 } cached)
+            {
+                return cached;
+            }
 
-        var src = page.ProcessedBitmap ?? page.RawBitmap;
-        var bytes = BuildThumbnailBytes(src, maxWidth);
-        page.CachedThumbnailPng = bytes;
-        return bytes;
+            var src = page.ProcessedBitmap ?? page.RawBitmap;
+            if (src.Handle == nint.Zero) return null;
+            var bytes = BuildThumbnailBytes(src, maxWidth);
+            page.CachedThumbnailPng = bytes;
+            return bytes;
+        }
     }
 
     private static byte[]? BuildThumbnailBytes(SKBitmap src, int maxWidth)
@@ -501,11 +537,20 @@ public sealed class BoothSessionManager : IAsyncDisposable
         return data?.ToArray();
     }
 
+    private BoothPhotoPage? TryGetCurrentPhotoPage()
+    {
+        var idx = CurrentVirtualPageIndex;
+        if (idx < 0) return null;
+        lock (_photoBitmapLock)
+        {
+            return idx < _photoPages.Count ? _photoPages[idx] : null;
+        }
+    }
+
     public void RotateCurrent90()
     {
-        if (CurrentVirtualPageIndex >= 0 && CurrentVirtualPageIndex < _photoPages.Count)
+        if (TryGetCurrentPhotoPage() is { } page)
         {
-            var page = _photoPages[CurrentVirtualPageIndex];
             page.RotationDegrees = (page.RotationDegrees + 90) % 360;
             RebuildPhotoPageProcessedBitmap(page);
         }
@@ -518,9 +563,8 @@ public sealed class BoothSessionManager : IAsyncDisposable
 
     public void ToggleMirrorHorizontal()
     {
-        if (CurrentVirtualPageIndex >= 0 && CurrentVirtualPageIndex < _photoPages.Count)
+        if (TryGetCurrentPhotoPage() is { } page)
         {
-            var page = _photoPages[CurrentVirtualPageIndex];
             page.MirrorHorizontal = !page.MirrorHorizontal;
             RebuildPhotoPageProcessedBitmap(page);
         }
@@ -533,9 +577,8 @@ public sealed class BoothSessionManager : IAsyncDisposable
 
     public void ToggleMirrorVertical()
     {
-        if (CurrentVirtualPageIndex >= 0 && CurrentVirtualPageIndex < _photoPages.Count)
+        if (TryGetCurrentPhotoPage() is { } page)
         {
-            var page = _photoPages[CurrentVirtualPageIndex];
             page.MirrorVertical = !page.MirrorVertical;
             RebuildPhotoPageProcessedBitmap(page);
         }
@@ -548,9 +591,8 @@ public sealed class BoothSessionManager : IAsyncDisposable
 
     public void SetScanFilter(BoothScanFilter filter)
     {
-        if (CurrentVirtualPageIndex >= 0 && CurrentVirtualPageIndex < _photoPages.Count)
+        if (TryGetCurrentPhotoPage() is { } page)
         {
-            var page = _photoPages[CurrentVirtualPageIndex];
             page.Filter = filter;
             RebuildPhotoPageProcessedBitmap(page);
         }
@@ -563,12 +605,11 @@ public sealed class BoothSessionManager : IAsyncDisposable
 
     public void UpdatePhotoCorner(int cornerIndex, float normX, float normY)
     {
-        if (CurrentVirtualPageIndex < 0 || CurrentVirtualPageIndex >= _photoPages.Count || cornerIndex is < 0 or > 3)
+        if (cornerIndex is < 0 or > 3 || TryGetCurrentPhotoPage() is not { } page)
         {
             return;
         }
 
-        var page = _photoPages[CurrentVirtualPageIndex];
         page.PerspectiveCorners[cornerIndex] = (Math.Clamp(normX, 0f, 1f), Math.Clamp(normY, 0f, 1f));
         RebuildPhotoPageProcessedBitmap(page);
         FrameUpdated?.Invoke();
@@ -576,8 +617,7 @@ public sealed class BoothSessionManager : IAsyncDisposable
 
     public void ResetPhotoCorners()
     {
-        if (CurrentVirtualPageIndex < 0 || CurrentVirtualPageIndex >= _photoPages.Count) return;
-        var page = _photoPages[CurrentVirtualPageIndex];
+        if (TryGetCurrentPhotoPage() is not { } page) return;
         page.PerspectiveCorners[0] = (0f, 0f);
         page.PerspectiveCorners[1] = (1f, 0f);
         page.PerspectiveCorners[2] = (1f, 1f);
@@ -648,10 +688,20 @@ public sealed class BoothSessionManager : IAsyncDisposable
     /// </summary>
     public byte[] ExportCompositePngBytes(int width = 1920, int height = 1080)
     {
+        if (width <= 0 || height <= 0)
+        {
+            return [];
+        }
+
         var (bmp, owned) = AcquireCurrentDisplayBitmap();
         try
         {
             using var surface = SKSurface.Create(new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul));
+            if (surface is null)
+            {
+                return [];
+            }
+
             var canvas = surface.Canvas;
             canvas.Clear(new SKColor(0x12, 0x14, 0x18));
 
@@ -670,11 +720,11 @@ public sealed class BoothSessionManager : IAsyncDisposable
             }
 
             using var renderer = new InkSkiaRenderer();
-            renderer.RenderPage(canvas, width, height, ink, _settings, drawOpaqueBackground: false);
+            renderer.RenderPage(canvas, width, height, ink, _settings, drawOpaqueBackground: false, clearCanvas: false);
 
             using var image = surface.Snapshot();
             using var data = image.Encode(SKEncodedImageFormat.Png, 95);
-            return data.ToArray();
+            return data?.ToArray() ?? [];
         }
         finally
         {
@@ -756,8 +806,11 @@ public sealed class BoothSessionManager : IAsyncDisposable
             _frozenLiveBitmap?.Dispose();
             _frozenLiveBitmap = null;
         }
-        foreach (var page in _photoPages) page.Dispose();
-        _photoPages.Clear();
+        lock (_photoBitmapLock)
+        {
+            foreach (var page in _photoPages) page.Dispose();
+            _photoPages.Clear();
+        }
         _processor.Dispose();
     }
 }

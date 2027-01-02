@@ -1655,13 +1655,23 @@ public sealed partial class FRandomSettingsWindow
         };
         copyPythonBtn.Click += async (_, _) =>
         {
-            var script = ChaCha20VerifiableEngine.GenerateStandalonePythonVerifier(proof);
-            if (Clipboard is { } cb)
+            try
             {
-                await cb.SetTextAsync(script);
-                actionFeedbackText.Text = "已复制 35 行零依赖 Python 验算代码！粘贴进任意 Python 环境即可脱离本软件独立算出同一结果。";
-                actionFeedbackText.Foreground = new SolidColorBrush(Color.Parse("#FF10B981"));
-                actionFeedback.BorderBrush = new SolidColorBrush(Color.Parse("#4510B981"));
+                var script = ChaCha20VerifiableEngine.GenerateStandalonePythonVerifier(proof);
+                if (Clipboard is { } cb)
+                {
+                    await cb.SetTextAsync(script);
+                    actionFeedbackText.Text = "已复制 35 行零依赖 Python 验算代码！粘贴进任意 Python 环境即可脱离本软件独立算出同一结果。";
+                    actionFeedbackText.Foreground = new SolidColorBrush(Color.Parse("#FF10B981"));
+                    actionFeedback.BorderBrush = new SolidColorBrush(Color.Parse("#4510B981"));
+                    actionFeedback.IsVisible = true;
+                }
+            }
+            catch (Exception ex)
+            {
+                actionFeedbackText.Text = $"无法生成验算代码：{ex.Message}";
+                actionFeedbackText.Foreground = new SolidColorBrush(Color.Parse("#FFE53935"));
+                actionFeedback.BorderBrush = new SolidColorBrush(Color.Parse("#55E53935"));
                 actionFeedback.IsVisible = true;
             }
         };
@@ -1741,7 +1751,7 @@ public sealed partial class FRandomSettingsWindow
             };
             actionRow.Children.Add(verifyOnlineBtn);
 
-            if (!string.IsNullOrWhiteSpace(witness.EndpointUrl))
+            if (VerifiableWitnessService.IsSafeHttpsViewerUrl(witness.EndpointUrl))
             {
                 var openWebBtn = new Button
                 {
@@ -1755,7 +1765,11 @@ public sealed partial class FRandomSettingsWindow
                 {
                     try
                     {
-                        var url = $"{witness.EndpointUrl.TrimEnd('/')}/public/{witness.BeaconRound.Value}";
+                        var url = $"{witness.EndpointUrl!.TrimEnd('/')}/public/{witness.BeaconRound.Value}";
+                        if (!VerifiableWitnessService.IsSafeHttpsViewerUrl(url))
+                        {
+                            return;
+                        }
                         Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
                     }
                     catch

@@ -177,14 +177,19 @@ public sealed class CompactMessagePackWriter
 /// </summary>
 public sealed class CompactMessagePackReader
 {
+    public const int MaxDepth = 64;
+    public const int MaxBinaryOrStringBytes = 32 * 1024 * 1024;
+    public const int MaxCollectionCount = 1_000_000;
+
     private readonly byte[] _data;
     private int _offset;
+    private int _depth;
 
     public bool IsEnd => _offset >= _data.Length;
 
     public CompactMessagePackReader(byte[] data)
     {
-        _data = data;
+        _data = data ?? throw new ArgumentNullException(nameof(data));
     }
 
     public object? ReadObject()
@@ -197,9 +202,9 @@ public sealed class CompactMessagePackReader
         var b = _data[_offset++];
         if (b <= 0x7F) return (long)b;
         if (b >= 0xE0) return (long)unchecked((sbyte)b);
-        if ((b & 0xE0) == 0xA0) return ReadStringBytes(b & 0x1F);
-        if ((b & 0xF0) == 0x90) return ReadArray(b & 0x0F);
-        if ((b & 0xF0) == 0x80) return ReadMap(b & 0x0F);
+        if ((b & 0xE0) == 0xA0) return ReadStringBytes((uint)(b & 0x1F));
+        if ((b & 0xF0) == 0x90) return ReadArray((uint)(b & 0x0F));
+        if ((b & 0xF0) == 0x80) return ReadMap((uint)(b & 0x0F));
 
         return b switch
         {
@@ -208,7 +213,7 @@ public sealed class CompactMessagePackReader
             0xC3 => true,
             0xC4 => ReadBinary(ReadByte()),
             0xC5 => ReadBinary(ReadUInt16()),
-            0xC6 => ReadBinary((int)ReadUInt32()),
+            0xC6 => ReadBinary(ReadUInt32()),
             0xCA => ReadSingle(),
             0xCB => ReadDouble(),
             0xCC => (long)ReadByte(),
@@ -221,11 +226,11 @@ public sealed class CompactMessagePackReader
             0xD3 => ReadInt64(),
             0xD9 => ReadStringBytes(ReadByte()),
             0xDA => ReadStringBytes(ReadUInt16()),
-            0xDB => ReadStringBytes((int)ReadUInt32()),
+            0xDB => ReadStringBytes(ReadUInt32()),
             0xDC => ReadArray(ReadUInt16()),
-            0xDD => ReadArray((int)ReadUInt32()),
+            0xDD => ReadArray(ReadUInt32()),
             0xDE => ReadMap(ReadUInt16()),
-            0xDF => ReadMap((int)ReadUInt32()),
+            0xDF => ReadMap(ReadUInt32()),
             // 跳过扩展类型防止外部软件自定义扩展块导致读取失败
             0xD4 => SkipExt(1),
             0xD5 => SkipExt(2),
@@ -234,21 +239,57 @@ public sealed class CompactMessagePackReader
             0xD8 => SkipExt(16),
             0xC7 => SkipExt(ReadByte()),
             0xC8 => SkipExt(ReadUInt16()),
-            0xC9 => SkipExt((int)ReadUInt32()),
+            0xC9 => SkipExt(ReadUInt32()),
             _ => throw new InvalidDataException($"不支持的 MessagePack 标记字节: 0x{b:X2}")
         };
     }
 
-    private object? SkipExt(int len)
+    private void EnsureAvailable(int byteCount)
     {
-        _offset += 1 + len;
+        if (byteCount < 0 || byteCount > _data.Length - _offset)
+        {
+            throw new EndOfStreamException();
+        }
+    }
+
+    private int ValidateByteLength(uint rawLen)
+    {
+        if (rawLen > (uint)MaxBinaryOrStringBytes)
+        {
+            throw new InvalidDataException($"MessagePack 字段长度超出上限: {rawLen}");
+        }
+
+        var len = (int)rawLen;
+        EnsureAvailable(len);
+        return len;
+    }
+
+    private object? SkipExt(uint rawLen)
+    {
+        if (rawLen > (uint)MaxBinaryOrStringBytes)
+        {
+            throw new InvalidDataException($"MessagePack 扩展块长度超出上限: {rawLen}");
+        }
+
+        var totalBytes = 1L + rawLen;
+        if (totalBytes > _data.Length - _offset)
+        {
+            throw new EndOfStreamException();
+        }
+
+        _offset += (int)totalBytes;
         return null;
     }
 
-    private byte ReadByte() => _data[_offset++];
+    private byte ReadByte()
+    {
+        EnsureAvailable(1);
+        return _data[_offset++];
+    }
 
     private ushort ReadUInt16()
     {
+        EnsureAvailable(2);
         var v = BinaryPrimitives.ReadUInt16BigEndian(_data.AsSpan(_offset, 2));
         _offset += 2;
         return v;
@@ -256,6 +297,7 @@ public sealed class CompactMessagePackReader
 
     private short ReadInt16()
     {
+        EnsureAvailable(2);
         var v = BinaryPrimitives.ReadInt16BigEndian(_data.AsSpan(_offset, 2));
         _offset += 2;
         return v;
@@ -263,6 +305,7 @@ public sealed class CompactMessagePackReader
 
     private uint ReadUInt32()
     {
+        EnsureAvailable(4);
         var v = BinaryPrimitives.ReadUInt32BigEndian(_data.AsSpan(_offset, 4));
         _offset += 4;
         return v;
@@ -270,6 +313,7 @@ public sealed class CompactMessagePackReader
 
     private int ReadInt32()
     {
+        EnsureAvailable(4);
         var v = BinaryPrimitives.ReadInt32BigEndian(_data.AsSpan(_offset, 4));
         _offset += 4;
         return v;
@@ -277,6 +321,7 @@ public sealed class CompactMessagePackReader
 
     private ulong ReadUInt64()
     {
+        EnsureAvailable(8);
         var v = BinaryPrimitives.ReadUInt64BigEndian(_data.AsSpan(_offset, 8));
         _offset += 8;
         return v;
@@ -284,6 +329,7 @@ public sealed class CompactMessagePackReader
 
     private long ReadInt64()
     {
+        EnsureAvailable(8);
         var v = BinaryPrimitives.ReadInt64BigEndian(_data.AsSpan(_offset, 8));
         _offset += 8;
         return v;
@@ -291,6 +337,7 @@ public sealed class CompactMessagePackReader
 
     private float ReadSingle()
     {
+        EnsureAvailable(4);
         var v = BinaryPrimitives.ReadSingleBigEndian(_data.AsSpan(_offset, 4));
         _offset += 4;
         return v;
@@ -298,43 +345,94 @@ public sealed class CompactMessagePackReader
 
     private double ReadDouble()
     {
+        EnsureAvailable(8);
         var v = BinaryPrimitives.ReadDoubleBigEndian(_data.AsSpan(_offset, 8));
         _offset += 8;
         return v;
     }
 
-    private byte[] ReadBinary(int len)
+    private byte[] ReadBinary(uint rawLen)
     {
+        var len = ValidateByteLength(rawLen);
         var arr = _data.AsSpan(_offset, len).ToArray();
         _offset += len;
         return arr;
     }
 
-    private string ReadStringBytes(int len)
+    private string ReadStringBytes(uint rawLen)
     {
+        var len = ValidateByteLength(rawLen);
         var str = Encoding.UTF8.GetString(_data, _offset, len);
         _offset += len;
         return str;
     }
 
-    private List<object?> ReadArray(int count)
+    private List<object?> ReadArray(uint rawCount)
     {
-        var list = new List<object?>(count);
-        for (var i = 0; i < count; i++)
+        if (rawCount > (uint)MaxCollectionCount)
         {
-            list.Add(ReadObject());
+            throw new InvalidDataException($"MessagePack 数组元素数超出上限: {rawCount}");
         }
-        return list;
+
+        var remaining = _data.Length - _offset;
+        if (rawCount > (uint)remaining)
+        {
+            throw new EndOfStreamException();
+        }
+
+        if (++_depth > MaxDepth)
+        {
+            throw new InvalidDataException($"MessagePack 嵌套深度超出上限: {MaxDepth}");
+        }
+
+        try
+        {
+            var count = (int)rawCount;
+            var list = new List<object?>(Math.Min(count, 1024));
+            for (var i = 0; i < count; i++)
+            {
+                list.Add(ReadObject());
+            }
+            return list;
+        }
+        finally
+        {
+            _depth--;
+        }
     }
 
-    private Dictionary<string, object?> ReadMap(int count)
+    private Dictionary<string, object?> ReadMap(uint rawCount)
     {
-        var map = new Dictionary<string, object?>(count, StringComparer.Ordinal);
-        for (var i = 0; i < count; i++)
+        if (rawCount > (uint)MaxCollectionCount)
         {
-            var key = ReadObject()?.ToString() ?? string.Empty;
-            map[key] = ReadObject();
+            throw new InvalidDataException($"MessagePack 映射条目数超出上限: {rawCount}");
         }
-        return map;
+
+        var remaining = _data.Length - _offset;
+        if ((ulong)rawCount * 2UL > (ulong)remaining)
+        {
+            throw new EndOfStreamException();
+        }
+
+        if (++_depth > MaxDepth)
+        {
+            throw new InvalidDataException($"MessagePack 嵌套深度超出上限: {MaxDepth}");
+        }
+
+        try
+        {
+            var count = (int)rawCount;
+            var map = new Dictionary<string, object?>(Math.Min(count, 1024), StringComparer.Ordinal);
+            for (var i = 0; i < count; i++)
+            {
+                var key = ReadObject()?.ToString() ?? string.Empty;
+                map[key] = ReadObject();
+            }
+            return map;
+        }
+        finally
+        {
+            _depth--;
+        }
     }
 }

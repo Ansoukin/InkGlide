@@ -87,10 +87,9 @@ public sealed record InkGlideLaunchOptions
                     break;
                 case "--open-file":
                     target = InkGlideLaunchTarget.OpenFile;
-                    if (i + 1 < args.Length)
+                    if (TryReadValueArg(args, ref i, out var parsedOpenFile))
                     {
-                        openFilePath = args[i + 1];
-                        i++;
+                        openFilePath = parsedOpenFile;
                     }
                     break;
                 case "--suite-bootstrap":
@@ -98,20 +97,18 @@ public sealed record InkGlideLaunchOptions
                     break;
                 case "--restore-session":
                     target = InkGlideLaunchTarget.RestoreSession;
-                    if (i + 1 < args.Length)
+                    if (TryReadValueArg(args, ref i, out var parsedRestore))
                     {
-                        restoreSessionPath = args[i + 1];
-                        i++;
+                        restoreSessionPath = parsedRestore;
                     }
                     break;
                 case "--portable":
                     portable = true;
                     break;
                 case "--data-dir":
-                    if (i + 1 < args.Length)
+                    if (TryReadValueArg(args, ref i, out var parsedDataDir))
                     {
-                        dataDir = args[i + 1];
-                        i++;
+                        dataDir = parsedDataDir;
                     }
                     break;
                 case "--oobe":
@@ -124,10 +121,9 @@ public sealed record InkGlideLaunchOptions
                     break;
                 case "--crash-report":
                     target = InkGlideLaunchTarget.CrashReport;
-                    if (i + 1 < args.Length)
+                    if (TryReadValueArg(args, ref i, out var parsedCrashReport))
                     {
-                        crashReportPath = args[i + 1];
-                        i++;
+                        crashReportPath = parsedCrashReport;
                     }
                     break;
                 case "--hung-pid":
@@ -162,5 +158,84 @@ public sealed record InkGlideLaunchOptions
             CrashReportPath = crashReportPath,
             HungProcessId = hungProcessId
         };
+    }
+
+    /// <summary>
+    /// 清洗并钳制通过本地命名管道转发的二次启动参数，拦截越界数值、非法路径与启动期专用参数。
+    /// </summary>
+    public InkGlideLaunchOptions SanitizeForIpc()
+    {
+        var safeTarget = Enum.IsDefined(Target) && Target != InkGlideLaunchTarget.CrashReport
+            ? Target
+            : InkGlideLaunchTarget.DefaultToolbar;
+
+        return new InkGlideLaunchOptions
+        {
+            Target = safeTarget,
+            QuickPickCount = Math.Clamp(QuickPickCount, 1, 50),
+            SettingsPageId = SanitizePageId(SettingsPageId),
+            OpenFilePath = SanitizeUInkPath(OpenFilePath),
+            RestoreSessionPath = SanitizeUInkPath(RestoreSessionPath),
+            Portable = false,
+            DataDirectoryOverride = null,
+            ForceOobe = false,
+            EnableConsole = false,
+            CrashReportPath = null,
+            HungProcessId = null
+        };
+    }
+
+    private static bool TryReadValueArg(string[] args, ref int index, out string value)
+    {
+        if (index + 1 < args.Length && !args[index + 1].StartsWith("--", StringComparison.Ordinal))
+        {
+            value = args[++index];
+            return true;
+        }
+
+        value = string.Empty;
+        return false;
+    }
+
+    private static string? SanitizePageId(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return null;
+        }
+
+        var trimmed = raw.Trim();
+        if (trimmed.Length > 64)
+        {
+            return null;
+        }
+
+        foreach (var ch in trimmed)
+        {
+            if (!char.IsAsciiLetterOrDigit(ch) && ch is not ('-' or '_'))
+            {
+                return null;
+            }
+        }
+
+        return trimmed;
+    }
+
+    private static string? SanitizeUInkPath(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return null;
+        }
+
+        var trimmed = raw.Trim();
+        if (trimmed.Length > 1024 ||
+            trimmed.Contains('\0') ||
+            !trimmed.EndsWith(".uink", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        return trimmed;
     }
 }

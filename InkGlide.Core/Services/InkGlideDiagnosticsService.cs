@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using InkGlide.Core.Models;
@@ -13,9 +14,26 @@ namespace InkGlide.Core.Services;
 /// </summary>
 public sealed class InkGlideDiagnosticsService : IDisposable
 {
-    private static readonly Regex UserPathRegex = new(
-        @"[A-Za-z]:\\Users\\[^\\/\r\n]+",
+    private static readonly Regex WindowsUserPathRegex = new(
+        @"[A-Za-z]:[\\/]+Users[\\/]+[^\\/\r\n""'<>|\s]+",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex UnixUserPathRegex = new(
+        @"(?<![A-Za-z0-9_])/(?:home|Users)/[^/\r\n""'<>|\s]+",
+        RegexOptions.Compiled);
+
+    private static readonly Regex UncPathRegex = new(
+        @"\\\\[^\\/\r\n\s""'<>|]+\\[^\\/\r\n\s""'<>|]+",
+        RegexOptions.Compiled);
+
+    private static readonly string[] SensitiveKeyTokens =
+    [
+        "roster", "student", "board", "uink", "password", "passwd", "secret",
+        "token", "cookie", "auth", "path", "file", "avatar", "signature",
+        "payload", "lottery", "frandom", "orchestr", "commandline", "args"
+    ];
+
+    private static readonly Regex? BoundedUserNameRegex = BuildUserNameRegex(Environment.UserName);
 
     private readonly InkGlidePathResolver _paths;
     private IDisposable? _sentryHandle;
@@ -44,7 +62,9 @@ public sealed class InkGlideDiagnosticsService : IDisposable
             options.Dsn = dsn;
             options.Release = $"inkglide@{Suite.InkGlideCapabilitiesCatalog.AppVersion}";
             options.SendDefaultPii = false;
+            options.IsEnvironmentUser = false;
             options.AutoSessionTracking = false;
+            options.SetBeforeBreadcrumb(SanitizeBreadcrumb);
             options.SetBeforeSend(StripSensitiveData);
         });
 #endif
@@ -84,38 +104,126 @@ public sealed class InkGlideDiagnosticsService : IDisposable
             return string.Empty;
         }
 
-        var result = UserPathRegex.Replace(input, @"<UserHome>");
-        var userName = Environment.UserName;
-        if (!string.IsNullOrWhiteSpace(userName) && userName.Length >= 2)
+        var result = WindowsUserPathRegex.Replace(input, "<UserHome>");
+        result = UnixUserPathRegex.Replace(result, "<UserHome>");
+        result = UncPathRegex.Replace(result, "<UncPath>");
+        if (BoundedUserNameRegex is not null)
         {
-            result = result.Replace(userName, "<User>", StringComparison.OrdinalIgnoreCase);
+            result = BoundedUserNameRegex.Replace(result, "<User>");
         }
 
         return result;
     }
 
-    private static SentryEvent? StripSensitiveData(SentryEvent sentryEvent, SentryHint hint)
+    internal static Breadcrumb? SanitizeBreadcrumb(Breadcrumb breadcrumb)
+    {
+        if (breadcrumb is null)
+        {
+            return null;
+        }
+
+        Dictionary<string, string>? cleanData = null;
+        if (breadcrumb.Data is { Count: > 0 })
+        {
+            cleanData = new Dictionary<string, string>(breadcrumb.Data.Count, StringComparer.Ordinal);
+            foreach (var (key, value) in breadcrumb.Data)
+            {
+                cleanData[key] = IsSensitiveKey(key) ? "<redacted>" : SanitizeText(value);
+            }
+        }
+
+        return new Breadcrumb(
+            message: SanitizeText(breadcrumb.Message),
+            type: breadcrumb.Type ?? "default",
+            data: cleanData,
+            category: breadcrumb.Category,
+            level: breadcrumb.Level);
+    }
+
+    internal static SentryEvent? StripSensitiveData(SentryEvent sentryEvent, SentryHint hint)
     {
         sentryEvent.User = new SentryUser();
         sentryEvent.ServerName = null;
 
-        if (sentryEvent.Message?.Formatted is { } formatted)
+        if (sentryEvent.Message is { } message)
         {
-            sentryEvent.Message = new SentryMessage { Formatted = SanitizeText(formatted) };
+            sentryEvent.Message = new SentryMessage
+            {
+                Message = message.Message is null ? null : SanitizeText(message.Message),
+                Formatted = message.Formatted is null ? null : SanitizeText(message.Formatted),
+                Params = null
+            };
         }
 
-        foreach (var key in sentryEvent.Extra.Keys.ToArray())
+        if (sentryEvent.SentryExceptions is not null)
         {
-            if (key.Contains("roster", StringComparison.OrdinalIgnoreCase) ||
-                key.Contains("student", StringComparison.OrdinalIgnoreCase) ||
-                key.Contains("board", StringComparison.OrdinalIgnoreCase) ||
-                key.Contains("uink", StringComparison.OrdinalIgnoreCase))
+            foreach (var ex in sentryEvent.SentryExceptions)
+            {
+                if (ex.Value is not null)
+                {
+                    ex.Value = SanitizeText(ex.Value);
+                }
+
+                if (ex.Stacktrace?.Frames is not null)
+                {
+                    foreach (var frame in ex.Stacktrace.Frames)
+                    {
+                        if (frame.FileName is not null)
+                        {
+                            frame.FileName = SanitizeText(frame.FileName);
+                        }
+
+                        if (frame.AbsolutePath is not null)
+                        {
+                            frame.AbsolutePath = SanitizeText(frame.AbsolutePath);
+                        }
+                    }
+                }
+            }
+        }
+
+        foreach (var (key, value) in sentryEvent.Tags.ToArray())
+        {
+            sentryEvent.SetTag(key, IsSensitiveKey(key) ? "<redacted>" : SanitizeText(value));
+        }
+
+        foreach (var (key, value) in sentryEvent.Extra.ToArray())
+        {
+            if (IsSensitiveKey(key))
             {
                 sentryEvent.SetExtra(key, "<redacted>");
+            }
+            else if (value is string str)
+            {
+                sentryEvent.SetExtra(key, SanitizeText(str));
             }
         }
 
         return sentryEvent;
+    }
+
+    private static bool IsSensitiveKey(string key)
+    {
+        foreach (var token in SensitiveKeyTokens)
+        {
+            if (key.Contains(token, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static Regex? BuildUserNameRegex(string? userName)
+    {
+        if (string.IsNullOrWhiteSpace(userName) || userName.Trim().Length < 3)
+        {
+            return null;
+        }
+
+        var escaped = Regex.Escape(userName.Trim());
+        return new Regex($@"(?<![A-Za-z0-9_]){escaped}(?![A-Za-z0-9_])", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     }
 
     public void Dispose()
@@ -126,10 +234,12 @@ public sealed class InkGlideDiagnosticsService : IDisposable
 }
 
 /// <summary>
-/// 轻量滚动文件日志提供程序（按日切片并自动脱敏本机用户路径）。
+/// 轻量滚动文件日志提供程序（按日切片、限制单日体积并自动脱敏本机用户路径）。
 /// </summary>
 public sealed class InkGlideFileLoggerProvider : ILoggerProvider
 {
+    private const long MaxDailyLogBytes = 20 * 1024 * 1024;
+
     private readonly string _logsDirectory;
     private readonly Func<DiagnosticLogLevel> _levelProvider;
     private readonly object _writeLock = new();
@@ -180,7 +290,7 @@ public sealed class InkGlideFileLoggerProvider : ILoggerProvider
 
             var message = InkGlideDiagnosticsService.SanitizeText(formatter(state, exception));
             var sb = new StringBuilder();
-            sb.Append(DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss.fff"))
+            sb.Append(DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture))
               .Append(" [").Append(logLevel).Append("] ")
               .Append(category).Append(": ")
               .AppendLine(message);
@@ -189,12 +299,17 @@ public sealed class InkGlideFileLoggerProvider : ILoggerProvider
                 sb.AppendLine(InkGlideDiagnosticsService.SanitizeText(exception.ToString()));
             }
 
-            var filePath = Path.Combine(logsDir, $"inkglide-{DateTime.Now:yyyyMMdd}.log");
+            var filePath = Path.Combine(logsDir, $"inkglide-{DateTime.Now.ToString("yyyyMMdd", CultureInfo.InvariantCulture)}.log");
             lock (writeLock)
             {
                 try
                 {
                     Directory.CreateDirectory(logsDir);
+                    if (File.Exists(filePath) && new FileInfo(filePath).Length >= MaxDailyLogBytes)
+                    {
+                        return;
+                    }
+
                     File.AppendAllText(filePath, sb.ToString(), Encoding.UTF8);
                 }
                 catch

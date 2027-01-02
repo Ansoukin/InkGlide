@@ -84,7 +84,7 @@ public static class FairWeightedDrawEngine
         var results = new List<LotteryPrize>();
         for (var i = 0; i < count; i++)
         {
-            var available = pool.Prizes.Where(p => p.RemainingStock > 0 && p.Weight > 0).ToList();
+            var available = pool.Prizes.Where(p => p.RemainingStock > 0 && double.IsFinite(p.Weight) && p.Weight > 0).ToList();
             if (available.Count == 0)
             {
                 break;
@@ -114,16 +114,17 @@ public static class FairWeightedDrawEngine
             (minInclusive, maxInclusive) = (maxInclusive, minInclusive);
         }
 
-        step = Math.Max(1, step);
+        var safeStep = (long)Math.Max(1, step);
         var candidates = new List<int>();
-        for (var v = minInclusive; v <= maxInclusive; v += step)
+        for (long v = minInclusive; v <= maxInclusive; v += safeStep)
         {
-            if (excluded is not null && excluded.Contains(v))
+            var intVal = (int)v;
+            if (excluded is not null && excluded.Contains(intVal))
             {
                 continue;
             }
 
-            candidates.Add(v);
+            candidates.Add(intVal);
             if (candidates.Count >= 200_000)
             {
                 break;
@@ -182,7 +183,8 @@ public static class FairWeightedDrawEngine
             {
                 var key = ClassRoster.GetStudentKey(student);
                 var historyCount = roster.PickCountMap.GetValueOrDefault(key, 0);
-                var baseWeight = Math.Clamp(student.Weight, 0.05, 50.0);
+                var rawWeight = double.IsFinite(student.Weight) ? student.Weight : 1.0;
+                var baseWeight = Math.Clamp(rawWeight, 0.05, 50.0);
 
                 // 首轮全覆盖保底：从未被抽中过的同学获得显著优先权重
                 if (settings.FRandomFirstRoundFullCover && historyCount == 0 && minCount == 0)
@@ -220,9 +222,15 @@ public static class FairWeightedDrawEngine
         var total = 0.0;
         for (var i = 0; i < items.Count; i++)
         {
-            var w = Math.Max(0.0001, weightSelector(items[i]));
+            var raw = weightSelector(items[i]);
+            var w = double.IsFinite(raw) ? Math.Clamp(raw, 0.0001, 1_000_000.0) : 0.0001;
             weights[i] = w;
             total += w;
+        }
+
+        if (!double.IsFinite(total) || total <= 0.0)
+        {
+            return items[RandomNumberGenerator.GetInt32(items.Count)];
         }
 
         // 使用 53-bit CSPRNG 浮点精确采样

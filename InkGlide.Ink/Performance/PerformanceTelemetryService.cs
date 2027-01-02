@@ -40,7 +40,7 @@ public sealed class PerformanceTelemetryService
 
     public void RecordFrameCost(double frameCostMs)
     {
-        if (frameCostMs <= 0 || double.IsNaN(frameCostMs))
+        if (!double.IsFinite(frameCostMs) || frameCostMs <= 0)
         {
             return;
         }
@@ -75,7 +75,7 @@ public sealed class PerformanceTelemetryService
 
             var frameBudgetMs = 1000.0 / targetFps;
             var loadPercent = (int)Math.Clamp(Math.Round(avgCostMs / frameBudgetMs * 100.0), 1, 99);
-            var unboundedFps = Math.Clamp(1000.0 / Math.Max(0.15, avgCostMs), targetFps, 9999);
+            var unboundedFps = Math.Clamp(1000.0 / Math.Max(0.15, avgCostMs), 1.0, 9999.0);
             var effectiveFps = Math.Min(targetFps, unboundedFps);
 
             var level = loadPercent switch

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 using Avalonia.Threading;
 using InkGlide.Core.Services;
@@ -19,13 +20,14 @@ public sealed class UiHangWatchdogService : IDisposable
 
     private readonly CancellationTokenSource _cts = new();
     private Thread? _watchdogThread;
+    private volatile bool _isHung;
     private int _disposed;
 
-    public bool IsHung { get; private set; }
+    public bool IsHung => _isHung;
 
     public void Start()
     {
-        if (_watchdogThread is not null)
+        if (Volatile.Read(ref _disposed) != 0 || _watchdogThread is not null)
         {
             return;
         }
@@ -42,39 +44,40 @@ public sealed class UiHangWatchdogService : IDisposable
     {
         var reportedForCurrentFreeze = false;
         var warnedForCurrentFreeze = false;
+        var token = _cts.Token;
 
-        while (!_cts.IsCancellationRequested)
+        while (!token.IsCancellationRequested)
         {
             try
             {
-                Thread.Sleep(PollIntervalMs);
-                if (_cts.IsCancellationRequested)
+                if (token.WaitHandle.WaitOne(PollIntervalMs))
                 {
                     break;
                 }
 
-                // 调试器命中端到端断点期间暂停看门狗，避免误报。
+                // 调试器命中断点期间暂停看门狗，避免误报。
                 if (Debugger.IsAttached)
                 {
-                    IsHung = false;
+                    _isHung = false;
                     warnedForCurrentFreeze = false;
                     reportedForCurrentFreeze = false;
                     continue;
                 }
 
-                using var probeAck = new ManualResetEventSlim(false);
+                // 使用无需释放句柄的 TaskCompletionSource，避免退出等待后 UI 线程回调触发 ObjectDisposedException。
+                var probeAck = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 var sw = Stopwatch.StartNew();
 
                 try
                 {
-                    Dispatcher.UIThread.Post(() => probeAck.Set(), DispatcherPriority.Send);
+                    Dispatcher.UIThread.Post(() => probeAck.TrySetResult(true), DispatcherPriority.Send);
                 }
                 catch
                 {
                     continue;
                 }
 
-                while (!probeAck.Wait(500, _cts.Token))
+                while (!probeAck.Task.Wait(500, token))
                 {
                     if (Debugger.IsAttached)
                     {
@@ -84,7 +87,7 @@ public sealed class UiHangWatchdogService : IDisposable
                     var elapsedMs = sw.ElapsedMilliseconds;
                     if (elapsedMs >= WarnThresholdMs)
                     {
-                        IsHung = true;
+                        _isHung = true;
                         if (!warnedForCurrentFreeze)
                         {
                             warnedForCurrentFreeze = true;
@@ -106,7 +109,7 @@ public sealed class UiHangWatchdogService : IDisposable
                     }
                 }
 
-                if (probeAck.IsSet)
+                if (probeAck.Task.IsCompletedSuccessfully)
                 {
                     if (warnedForCurrentFreeze)
                     {
@@ -116,12 +119,16 @@ public sealed class UiHangWatchdogService : IDisposable
                             $"UI 线程已恢复响应（本次卡顿耗时 {sw.ElapsedMilliseconds / 1000.0:0.1} 秒）。");
                     }
 
-                    IsHung = false;
+                    _isHung = false;
                     warnedForCurrentFreeze = false;
                     reportedForCurrentFreeze = false;
                 }
             }
             catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch (ObjectDisposedException)
             {
                 break;
             }
@@ -142,10 +149,12 @@ public sealed class UiHangWatchdogService : IDisposable
                 "Logs");
             Directory.CreateDirectory(logDir);
 
-            var reportPath = Path.Combine(logDir, $"hang-{DateTime.Now:yyyyMMdd-HHmmss}.log");
+            var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture);
+            var suffix = Guid.NewGuid().ToString("N")[..6];
+            var reportPath = Path.Combine(logDir, $"hang-{stamp}-{Environment.ProcessId}-{suffix}.log");
             var sb = new StringBuilder();
             sb.AppendLine($"应用版本: InkGlide {InkGlideBuildInfo.DisplayVersion}");
-            sb.AppendLine($"发生时间: {DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss.fff zzz}");
+            sb.AppendLine($"发生时间: {DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss.fff zzz", CultureInfo.InvariantCulture)}");
             sb.AppendLine($"异常来源: UI 线程无响应看门狗 (ANR · 已卡死 {elapsedMs / 1000.0:0.1} 秒)");
             sb.AppendLine($"卡死进程: PID {Environment.ProcessId}");
             sb.AppendLine($"系统环境: {Environment.OSVersion} ({(Environment.Is64BitOperatingSystem ? "x64" : "x86")}) · .NET {Environment.Version}");
@@ -162,7 +171,7 @@ public sealed class UiHangWatchdogService : IDisposable
                 sb.AppendLine("[卡死前最近运行日志]");
                 foreach (var line in recent)
                 {
-                    sb.AppendLine(line);
+                    sb.AppendLine(InkGlideDiagnosticsService.SanitizeText(line));
                 }
             }
 
@@ -172,12 +181,16 @@ public sealed class UiHangWatchdogService : IDisposable
             var exePath = Environment.ProcessPath;
             if (!string.IsNullOrWhiteSpace(exePath) && File.Exists(exePath))
             {
-                Process.Start(new ProcessStartInfo
+                var psi = new ProcessStartInfo
                 {
                     FileName = exePath,
-                    Arguments = $"--crash-report \"{reportPath}\" --hung-pid {Environment.ProcessId}",
                     UseShellExecute = false
-                });
+                };
+                psi.ArgumentList.Add("--crash-report");
+                psi.ArgumentList.Add(reportPath);
+                psi.ArgumentList.Add("--hung-pid");
+                psi.ArgumentList.Add(Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
+                Process.Start(psi);
             }
         }
         catch
@@ -193,7 +206,28 @@ public sealed class UiHangWatchdogService : IDisposable
             return;
         }
 
-        _cts.Cancel();
+        try
+        {
+            _cts.Cancel();
+        }
+        catch
+        {
+            // 忽略重复取消。
+        }
+
+        var thread = _watchdogThread;
+        if (thread is not null && thread.IsAlive && Thread.CurrentThread != thread)
+        {
+            try
+            {
+                thread.Join(TimeSpan.FromMilliseconds(1500));
+            }
+            catch
+            {
+                // 忽略等待超时。
+            }
+        }
+
         _cts.Dispose();
     }
 }

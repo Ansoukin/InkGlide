@@ -146,18 +146,10 @@
         "en": "FRandom Roll Call"
       },
       "description": {
-        "zh-Hans": "默认班级名册、公平策略、语音提醒与受保护编排门控（8 项高频控制）。",
-        "en": "Default roster, fairness algorithm, speech, and gated orchestration."
+        "zh-Hans": "学科名册联动、公平策略与语音提醒（6 项高频控制）。",
+        "en": "Subject roster linkage, fairness algorithm, and speech."
       },
       "items": [
-        {
-          "key": "frandom.defaultRosterNames",
-          "type": "text_multiline",
-          "storageTarget": "roster:default",
-          "title": { "zh-Hans": "默认班级名单（每行一位同学）", "en": "Default Class Roster (one name per line)" },
-          "description": { "zh-Hans": "与 InkGlide 本地 rosters/default.txt 实时双向同步。", "en": "Synced directly with InkGlide rosters/default.txt." },
-          "defaultValue": ""
-        },
         {
           "key": "frandom.linkage.followHostSubject",
           "type": "toggle",
@@ -209,18 +201,6 @@
           "title": { "zh-Hans": "优先复用 ClassFabric 宿主语音引擎", "en": "Prefer ClassFabric Speech Engine" },
           "description": { "zh-Hans": "联机时统一复用宿主配置音色，离线自动退回本地语音。", "en": "Use host speech when connected; fall back locally offline." },
           "defaultValue": true
-        },
-        {
-          "key": "frandom.orchestration.enabled",
-          "type": "danger_gated_section",
-          "title": { "zh-Hans": "本地课堂编排规则（高级门控区）", "en": "Local Classroom Orchestration (Gated)" },
-          "description": { "zh-Hans": "默认关闭；仅用于公开课演示等特定场景，开启后绝不伪造公平证明。", "en": "Disabled by default; never forges ChaCha20 fairness proofs." },
-          "defaultValue": false,
-          "confirmSteps": [
-            { "zh-Hans": "步骤 1/3：我已知晓本功能将影响常规随机分布，仅用于特定教学编排。", "en": "Step 1/3: I understand this adjusts standard random distribution." },
-            { "zh-Hans": "步骤 2/3：我已知晓启用编排时系统不会伪造 ChaCha20 公平证明。", "en": "Step 2/3: I understand fairness proofs are never forged." },
-            { "zh-Hans": "步骤 3/3：确认解锁本地编排规则总开关。", "en": "Step 3/3: Confirm unlocking local orchestration." }
-          ]
         }
       ]
     },

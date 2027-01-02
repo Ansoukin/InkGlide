@@ -24,7 +24,8 @@ public sealed class InkSkiaRenderer : IDisposable
         bool drawOpaqueBackground,
         SKBitmap? customBackgroundBitmap = null,
         SKMatrix? customBackgroundTransform = null,
-        SKColor? customBackdropColor = null)
+        SKColor? customBackdropColor = null,
+        bool clearCanvas = true)
     {
         var page = session.CurrentPage;
 
@@ -36,7 +37,7 @@ public sealed class InkSkiaRenderer : IDisposable
         {
             canvas.Clear(customBackdropColor.Value);
         }
-        else
+        else if (clearCanvas)
         {
             canvas.Clear(SKColors.Transparent);
         }
@@ -189,12 +190,13 @@ public sealed class InkSkiaRenderer : IDisposable
             case WhiteboardGridPreset.TianZiGe:
             {
                 var cell = Math.Clamp(72f * page.ViewportScale, 42f, 140f);
+                using var dashEffect = SKPathEffect.CreateDash([4f, 4f], 0f);
                 using var dashPaint = new SKPaint
                 {
                     Color = gridColor,
                     StrokeWidth = 1f,
                     Style = SKPaintStyle.Stroke,
-                    PathEffect = SKPathEffect.CreateDash([4f, 4f], 0f)
+                    PathEffect = dashEffect
                 };
                 for (var x = offsetX; x < width; x += cell)
                 {
@@ -377,13 +379,15 @@ public sealed class InkSkiaRenderer : IDisposable
             StrokeJoin = SKStrokeJoin.Round
         };
 
-        if (shape.Kind is GeometricShapeKind.DashedLine or GeometricShapeKind.CenteredDashedCircle)
+        using var pathEffect = shape.Kind switch
         {
-            paint.PathEffect = SKPathEffect.CreateDash([12f, 8f], 0);
-        }
-        else if (shape.Kind == GeometricShapeKind.DottedLine)
+            GeometricShapeKind.DashedLine or GeometricShapeKind.CenteredDashedCircle => SKPathEffect.CreateDash([12f, 8f], 0),
+            GeometricShapeKind.DottedLine => SKPathEffect.CreateDash([2f, 9f], 0),
+            _ => null
+        };
+        if (pathEffect is not null)
         {
-            paint.PathEffect = SKPathEffect.CreateDash([2f, 9f], 0);
+            paint.PathEffect = pathEffect;
         }
 
         DrawShapeGeometry(canvas, shape, paint, includeFocalDots: true);
@@ -813,8 +817,9 @@ public sealed class InkSkiaRenderer : IDisposable
         canvas.DrawLine(back.Right, back.Top, back.Right, back.Bottom, paint);
 
         // 背面三条不可见棱采用虚线表达立体透视
+        using var dashEffect = SKPathEffect.CreateDash([8f, 6f], 0);
         using var dashed = paint.Clone();
-        dashed.PathEffect = SKPathEffect.CreateDash([8f, 6f], 0);
+        dashed.PathEffect = dashEffect;
         canvas.DrawLine(back.Left, back.Top, back.Left, back.Bottom, dashed);
         canvas.DrawLine(back.Left, back.Bottom, back.Right, back.Bottom, dashed);
         canvas.DrawLine(front.Left, front.Bottom, back.Left, back.Bottom, dashed);
@@ -835,8 +840,9 @@ public sealed class InkSkiaRenderer : IDisposable
         frontArc.AddArc(botOval, 0, 180);
         canvas.DrawPath(frontArc, paint);
 
+        using var dashEffect = SKPathEffect.CreateDash([8f, 6f], 0);
         using var dashed = paint.Clone();
-        dashed.PathEffect = SKPathEffect.CreateDash([8f, 6f], 0);
+        dashed.PathEffect = dashEffect;
         using var backArc = new SKPath();
         backArc.AddArc(botOval, 180, 180);
         canvas.DrawPath(backArc, dashed);
@@ -856,8 +862,9 @@ public sealed class InkSkiaRenderer : IDisposable
         frontArc.AddArc(botOval, 0, 180);
         canvas.DrawPath(frontArc, paint);
 
+        using var dashEffect = SKPathEffect.CreateDash([8f, 6f], 0);
         using var dashed = paint.Clone();
-        dashed.PathEffect = SKPathEffect.CreateDash([8f, 6f], 0);
+        dashed.PathEffect = dashEffect;
         using var backArc = new SKPath();
         backArc.AddArc(botOval, 180, 180);
         canvas.DrawPath(backArc, dashed);
@@ -925,13 +932,14 @@ public sealed class InkSkiaRenderer : IDisposable
 
         if (session.LassoPolygon.Count >= 2)
         {
+            using var dashEffect = SKPathEffect.CreateDash([7f * invScale, 5f * invScale], 0);
             using var paint = new SKPaint
             {
                 Color = accent,
                 StrokeWidth = 2.0f * invScale,
                 IsAntialias = true,
                 Style = SKPaintStyle.Stroke,
-                PathEffect = SKPathEffect.CreateDash([7f * invScale, 5f * invScale], 0)
+                PathEffect = dashEffect
             };
             using var path = new SKPath();
             path.MoveTo(session.LassoPolygon[0].X, session.LassoPolygon[0].Y);
@@ -1036,12 +1044,13 @@ public sealed class InkSkiaRenderer : IDisposable
             var tipRect = new SKRect(0f, -totalH * 0.5f, totalW * 0.44f, totalH * 0.5f);
             var sleeveRect = new SKRect(totalW * 0.42f, -totalH * 0.5f, totalW, totalH * 0.5f);
 
+            using var stBlur = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 2.8f);
             using var stShadow = new SKPaint
             {
                 Color = new SKColor(0, 0, 0, 88),
                 Style = SKPaintStyle.Fill,
                 IsAntialias = true,
-                MaskFilter = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 2.8f)
+                MaskFilter = stBlur
             };
             using var tipFill = new SKPaint { Color = new SKColor(0xF8, 0xF5, 0xF0, 250), Style = SKPaintStyle.Fill, IsAntialias = true };
             using var sleeveFill = new SKPaint { Color = new SKColor(0x3B, 0x82, 0xF6, 248), Style = SKPaintStyle.Fill, IsAntialias = true };
@@ -1051,7 +1060,8 @@ public sealed class InkSkiaRenderer : IDisposable
             canvas.DrawRoundRect(new SKRect(bodyRect.Left + 1.5f, bodyRect.Top + 2f, bodyRect.Right + 1.5f, bodyRect.Bottom + 2f), 3f, 3f, stShadow);
             canvas.DrawRoundRect(bodyRect, 3f, 3f, tipFill);
             canvas.Save();
-            canvas.ClipRoundRect(new SKRoundRect(bodyRect, 3f, 3f));
+            using var bodyClip = new SKRoundRect(bodyRect, 3f, 3f);
+            canvas.ClipRoundRect(bodyClip);
             canvas.DrawRect(sleeveRect, sleeveFill);
             canvas.DrawLine(tipRect.Right, bodyRect.Top, tipRect.Right, bodyRect.Bottom, divider);
             canvas.Restore();
@@ -1061,12 +1071,13 @@ public sealed class InkSkiaRenderer : IDisposable
         }
 
         // 实体黑板擦通用材质（#FFF2EEEB 本体 + #FFCDCDCD 边框 + #FFD1CFCD 双凹槽握纹）
+        using var dropBlur = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 4.5f);
         using var dropShadow = new SKPaint
         {
             Color = new SKColor(0, 0, 0, 96),
             Style = SKPaintStyle.Fill,
             IsAntialias = true,
-            MaskFilter = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 4.5f)
+            MaskFilter = dropBlur
         };
         using var bodyFill = new SKPaint { Color = new SKColor(0xF2, 0xEE, 0xEB, alpha), Style = SKPaintStyle.Fill, IsAntialias = true };
         using var outerBorder = new SKPaint { Color = new SKColor(0xA6, 0xA6, 0xA6, alpha), Style = SKPaintStyle.Stroke, StrokeWidth = 1.6f, IsAntialias = true };

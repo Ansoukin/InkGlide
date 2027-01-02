@@ -3,6 +3,7 @@ using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
+using System.Xml;
 using System.Xml.Linq;
 using InkGlide.FRandom.Models;
 
@@ -49,6 +50,11 @@ public static class TabularRosterImporter
 {
     private const int MaxRowsPerSheet = 5000;
     private const int MaxColumnsPerSheet = 64;
+    private const long MaxSourceFileBytes = 20L * 1024 * 1024;
+    private const long MaxXmlEntryDecompressedBytes = 16L * 1024 * 1024;
+    private const long MaxTotalXlsxDecompressedBytes = 32L * 1024 * 1024;
+    private const int MaxSheetsPerWorkbook = 32;
+    private const int MaxSharedStrings = 100_000;
 
     private static readonly string[] NameKeywords = ["姓名", "名字", "名称", "学生", "成员", "name", "student"];
     private static readonly string[] IdKeywords = ["学号", "编号", "序号", "座号", "id", "no", "number"];
@@ -61,6 +67,12 @@ public static class TabularRosterImporter
         if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
         {
             throw new FileNotFoundException("未找到指定的名册文件。", filePath);
+        }
+
+        var fileInfo = new FileInfo(filePath);
+        if (fileInfo.Length > MaxSourceFileBytes)
+        {
+            throw new InvalidDataException($"名册文件体积超过限制（最大 {MaxSourceFileBytes / (1024 * 1024)} MB）。");
         }
 
         var ext = Path.GetExtension(filePath);
@@ -217,6 +229,7 @@ public static class TabularRosterImporter
             var weight = 1.0;
             if (options.WeightColumnIndex >= 0 &&
                 double.TryParse(GetCell(row, options.WeightColumnIndex), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedWeight) &&
+                double.IsFinite(parsedWeight) &&
                 parsedWeight > 0)
             {
                 weight = Math.Clamp(parsedWeight, 0.1, 100.0);
@@ -270,16 +283,18 @@ public static class TabularRosterImporter
         using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         using var zip = new ZipArchive(fs, ZipArchiveMode.Read, leaveOpen: false);
 
-        var sharedStrings = ReadSharedStrings(zip);
-        var relTargets = ReadWorkbookRelationships(zip);
-        var sheetDescriptors = ReadSheetDescriptors(zip, relTargets);
+        var remainingBudget = MaxTotalXlsxDecompressedBytes;
+        var sharedStrings = ReadSharedStrings(zip, ref remainingBudget);
+        var relTargets = ReadWorkbookRelationships(zip, ref remainingBudget);
+        var sheetDescriptors = ReadSheetDescriptors(zip, relTargets, ref remainingBudget);
 
         var sheets = new List<TabularSheet>();
         foreach (var (name, entryPath) in sheetDescriptors)
         {
+            if (sheets.Count >= MaxSheetsPerWorkbook) break;
             var entry = FindZipEntry(zip, entryPath);
             if (entry is null) continue;
-            var sheet = ParseWorksheetXml(name, entry, sharedStrings);
+            var sheet = ParseWorksheetXml(name, entry, sharedStrings, ref remainingBudget);
             sheets.Add(sheet);
         }
 
@@ -291,17 +306,52 @@ public static class TabularRosterImporter
         return new TabularWorkbook(filePath, Path.GetFileName(filePath), sheets, "Excel (.xlsx)");
     }
 
-    private static List<string> ReadSharedStrings(ZipArchive zip)
+    private static XDocument LoadXmlFromBoundedEntry(ZipArchiveEntry entry, ref long remainingTotalBudget)
+    {
+        using var stream = entry.Open();
+        using var ms = new MemoryStream();
+        var buffer = new byte[16384];
+        long entryBytes = 0;
+
+        while (true)
+        {
+            var read = stream.Read(buffer, 0, buffer.Length);
+            if (read <= 0) break;
+
+            entryBytes += read;
+            remainingTotalBudget -= read;
+            if (entryBytes > MaxXmlEntryDecompressedBytes || remainingTotalBudget < 0)
+            {
+                throw new InvalidDataException("Excel 内部 XML 解压体积超过安全上限，已中止解析。");
+            }
+
+            ms.Write(buffer, 0, read);
+        }
+
+        ms.Position = 0;
+        var settings = new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Prohibit,
+            XmlResolver = null,
+            MaxCharactersFromEntities = 0,
+            MaxCharactersInDocument = MaxXmlEntryDecompressedBytes
+        };
+
+        using var reader = XmlReader.Create(ms, settings);
+        return XDocument.Load(reader);
+    }
+
+    private static List<string> ReadSharedStrings(ZipArchive zip, ref long remainingBudget)
     {
         var list = new List<string>();
         var entry = FindZipEntry(zip, "xl/sharedStrings.xml");
         if (entry is null) return list;
 
-        using var stream = entry.Open();
-        var doc = XDocument.Load(stream);
+        var doc = LoadXmlFromBoundedEntry(entry, ref remainingBudget);
         var ns = doc.Root?.Name.Namespace ?? XNamespace.None;
         foreach (var si in doc.Descendants(ns + "si"))
         {
+            if (list.Count >= MaxSharedStrings) break;
             var sb = new StringBuilder();
             foreach (var t in si.Descendants(ns + "t"))
             {
@@ -313,14 +363,13 @@ public static class TabularRosterImporter
         return list;
     }
 
-    private static Dictionary<string, string> ReadWorkbookRelationships(ZipArchive zip)
+    private static Dictionary<string, string> ReadWorkbookRelationships(ZipArchive zip, ref long remainingBudget)
     {
         var map = new Dictionary<string, string>(StringComparer.Ordinal);
         var entry = FindZipEntry(zip, "xl/_rels/workbook.xml.rels");
         if (entry is null) return map;
 
-        using var stream = entry.Open();
-        var doc = XDocument.Load(stream);
+        var doc = LoadXmlFromBoundedEntry(entry, ref remainingBudget);
         foreach (var rel in doc.Descendants().Where(e => e.Name.LocalName == "Relationship"))
         {
             var id = rel.Attribute("Id")?.Value;
@@ -340,18 +389,19 @@ public static class TabularRosterImporter
 
     private static List<(string Name, string EntryPath)> ReadSheetDescriptors(
         ZipArchive zip,
-        Dictionary<string, string> relTargets)
+        Dictionary<string, string> relTargets,
+        ref long remainingBudget)
     {
         var list = new List<(string, string)>();
         var wbEntry = FindZipEntry(zip, "xl/workbook.xml");
         if (wbEntry is not null)
         {
-            using var stream = wbEntry.Open();
-            var doc = XDocument.Load(stream);
+            var doc = LoadXmlFromBoundedEntry(wbEntry, ref remainingBudget);
             XNamespace relNs = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
             var idx = 1;
             foreach (var sheetEl in doc.Descendants().Where(e => e.Name.LocalName == "sheet"))
             {
+                if (list.Count >= MaxSheetsPerWorkbook) break;
                 var name = sheetEl.Attribute("name")?.Value ?? $"Sheet{idx}";
                 var rId = sheetEl.Attribute(relNs + "id")?.Value;
                 var target = rId is not null && relTargets.TryGetValue(rId, out var resolved)
@@ -374,10 +424,13 @@ public static class TabularRosterImporter
         return list;
     }
 
-    private static TabularSheet ParseWorksheetXml(string name, ZipArchiveEntry entry, List<string> sharedStrings)
+    private static TabularSheet ParseWorksheetXml(
+        string name,
+        ZipArchiveEntry entry,
+        List<string> sharedStrings,
+        ref long remainingBudget)
     {
-        using var stream = entry.Open();
-        var doc = XDocument.Load(stream);
+        var doc = LoadXmlFromBoundedEntry(entry, ref remainingBudget);
         var ns = doc.Root?.Name.Namespace ?? XNamespace.None;
 
         var rows = new List<IReadOnlyList<string>>();
@@ -394,8 +447,8 @@ public static class TabularRosterImporter
             {
                 var cellRef = cellEl.Attribute("r")?.Value;
                 var colIdx = ParseColumnIndexFromCellRef(cellRef, fallbackCol);
-                fallbackCol = colIdx + 1;
-                if (colIdx >= MaxColumnsPerSheet) continue;
+                fallbackCol = colIdx < MaxColumnsPerSheet ? Math.Max(0, colIdx) + 1 : MaxColumnsPerSheet;
+                if (colIdx < 0 || colIdx >= MaxColumnsPerSheet) continue;
 
                 while (cells.Count <= colIdx)
                 {
@@ -451,7 +504,7 @@ public static class TabularRosterImporter
     private static int ParseColumnIndexFromCellRef(string? cellRef, int fallback)
     {
         if (string.IsNullOrWhiteSpace(cellRef)) return fallback;
-        var col = 0;
+        long col = 0;
         var hasLetters = false;
         foreach (var ch in cellRef)
         {
@@ -469,8 +522,13 @@ public static class TabularRosterImporter
             {
                 break;
             }
+
+            if (col > MaxColumnsPerSheet)
+            {
+                return MaxColumnsPerSheet;
+            }
         }
-        return hasLetters ? col - 1 : fallback;
+        return hasLetters ? (int)(col - 1) : fallback;
     }
 
     private static ZipArchiveEntry? FindZipEntry(ZipArchive zip, string path)
@@ -619,6 +677,10 @@ public static class TabularRosterImporter
             {
                 cells.Add(sb.ToString().Trim());
                 sb.Clear();
+                if (cells.Count >= MaxColumnsPerSheet)
+                {
+                    return cells;
+                }
             }
             else
             {
@@ -626,7 +688,10 @@ public static class TabularRosterImporter
             }
         }
 
-        cells.Add(sb.ToString().Trim());
+        if (cells.Count < MaxColumnsPerSheet)
+        {
+            cells.Add(sb.ToString().Trim());
+        }
         return cells;
     }
 

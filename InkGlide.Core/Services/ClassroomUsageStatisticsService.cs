@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using InkGlide.Core.Paths;
@@ -121,12 +123,15 @@ public sealed class ClassroomUsageStatisticsService : IDisposable
     private readonly string _filePath;
     private readonly Func<LessonContextInfo> _lessonContextProvider;
     private readonly object _sync = new();
+    private readonly object _ioSync = new();
     private readonly Timer _flushTimer;
 
     private UsageStatisticsDocument _doc = new();
     private bool _dirty;
+    private bool _loadFailedIo;
     private bool _disposed;
 
+    public string? LastCorruptBackupPath { get; private set; }
     public event Action? StatisticsChanged;
 
     public ClassroomUsageStatisticsService(
@@ -163,7 +168,7 @@ public sealed class ClassroomUsageStatisticsService : IDisposable
 
                     foreach (var d in _doc.Days)
                     {
-                        if (DateOnly.TryParse(d.DateIso, out var dt))
+                        if (TryParseIsoDate(d.DateIso, out var dt))
                         {
                             var dayStart = new DateTimeOffset(dt.ToDateTime(TimeOnly.MinValue, DateTimeKind.Local)).ToUniversalTime();
                             if (dayStart < earliest) earliest = dayStart;
@@ -179,7 +184,10 @@ public sealed class ClassroomUsageStatisticsService : IDisposable
             }
 
             _doc.SessionLaunchCount = Math.Max(1, _doc.SessionLaunchCount + 1);
-            _dirty = true;
+            if (!_loadFailedIo)
+            {
+                _dirty = true;
+            }
         }
     }
 
@@ -199,7 +207,7 @@ public sealed class ClassroomUsageStatisticsService : IDisposable
         {
             var firstUtc = _doc.FirstInstalledUtc ?? DateTimeOffset.UtcNow;
             var years = _doc.Days
-                .Select(d => DateOnly.TryParse(d.DateIso, out var dt) ? dt.Year : 0)
+                .Select(d => TryParseIsoDate(d.DateIso, out var dt) ? dt.Year : 0)
                 .Where(y => y >= 2020)
                 .Distinct()
                 .OrderByDescending(y => y)
@@ -264,7 +272,7 @@ public sealed class ClassroomUsageStatisticsService : IDisposable
         if (overtimeSeconds <= 0 || string.IsNullOrWhiteSpace(subjectName)) return;
 
         var now = DateTime.Now;
-        var dateIso = now.ToString("yyyy-MM-dd");
+        var dateIso = now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         var ctx = new LessonContextInfo(
             string.IsNullOrWhiteSpace(lessonKey) ? $"host:{subjectName}:overtime" : lessonKey,
             subjectName.Trim(),
@@ -353,7 +361,7 @@ public sealed class ClassroomUsageStatisticsService : IDisposable
     public void RecordActiveSample(int activeSeconds, double renderFps, int loadPercent)
     {
         if (activeSeconds <= 0) return;
-        var clampedFps = Math.Clamp(renderFps, 0, 500);
+        var clampedFps = double.IsFinite(renderFps) ? Math.Clamp(renderFps, 0, 500) : 0;
         var clampedLoad = Math.Clamp(loadPercent, 0, 100);
 
         MutateNow((day, hour, lesson) =>
@@ -389,7 +397,7 @@ public sealed class ClassroomUsageStatisticsService : IDisposable
     {
         var grouped = drawTimestampsUtc
             .Select(ts => ts.ToLocalTime())
-            .GroupBy(dt => dt.ToString("yyyy-MM-dd"));
+            .GroupBy(dt => dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
 
         var changed = false;
         lock (_sync)
@@ -397,16 +405,6 @@ public sealed class ClassroomUsageStatisticsService : IDisposable
             foreach (var dayGroup in grouped)
             {
                 var day = GetOrCreateDayLocked(dayGroup.Key);
-                var historyCount = dayGroup.Count();
-                if (historyCount > day.RollCalls)
-                {
-                    var delta = historyCount - day.RollCalls;
-                    day.RollCalls = historyCount;
-                    var fallbackLesson = GetOrCreateLessonLocked(day, new LessonContextInfo("local:free", "日常自由授课", false));
-                    fallbackLesson.RollCalls += delta;
-                    changed = true;
-                }
-
                 foreach (var hourGroup in dayGroup.GroupBy(d => d.Hour))
                 {
                     var bucket = GetOrCreateHourLocked(day, hourGroup.Key);
@@ -416,6 +414,17 @@ public sealed class ClassroomUsageStatisticsService : IDisposable
                         bucket.RollCalls = hourCount;
                         changed = true;
                     }
+                }
+
+                var hourlyTotal = day.Hours.Sum(h => h.RollCalls);
+                var targetDayTotal = Math.Max(dayGroup.Count(), hourlyTotal);
+                if (targetDayTotal > day.RollCalls)
+                {
+                    var delta = targetDayTotal - day.RollCalls;
+                    day.RollCalls = targetDayTotal;
+                    var fallbackLesson = GetOrCreateLessonLocked(day, new LessonContextInfo("free", "日常自由授课", false));
+                    fallbackLesson.RollCalls += delta;
+                    changed = true;
                 }
             }
 
@@ -433,7 +442,7 @@ public sealed class ClassroomUsageStatisticsService : IDisposable
 
     public DailyUsageRecord GetDaySnapshot(DateOnly date)
     {
-        var iso = date.ToString("yyyy-MM-dd");
+        var iso = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         lock (_sync)
         {
             var found = _doc.Days.FirstOrDefault(d => string.Equals(d.DateIso, iso, StringComparison.Ordinal));
@@ -446,10 +455,18 @@ public sealed class ClassroomUsageStatisticsService : IDisposable
         var results = new List<DailyUsageRecord>();
         lock (_sync)
         {
-            var map = _doc.Days.ToDictionary(d => d.DateIso, StringComparer.Ordinal);
+            var map = new Dictionary<string, DailyUsageRecord>(_doc.Days.Count, StringComparer.Ordinal);
+            foreach (var day in _doc.Days)
+            {
+                if (!string.IsNullOrWhiteSpace(day.DateIso) && !map.ContainsKey(day.DateIso))
+                {
+                    map[day.DateIso] = day;
+                }
+            }
+
             for (var cursor = startDate; cursor <= endDate; cursor = cursor.AddDays(1))
             {
-                var iso = cursor.ToString("yyyy-MM-dd");
+                var iso = cursor.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
                 results.Add(map.TryGetValue(iso, out var existing)
                     ? CloneDay(existing)
                     : new DailyUsageRecord { DateIso = iso });
@@ -468,6 +485,7 @@ public sealed class ClassroomUsageStatisticsService : IDisposable
                 FirstInstalledUtc = keepInstalled ?? DateTimeOffset.UtcNow,
                 SessionLaunchCount = 1
             };
+            _loadFailedIo = false;
             _dirty = true;
         }
         FlushIfDirty();
@@ -476,36 +494,72 @@ public sealed class ClassroomUsageStatisticsService : IDisposable
 
     public void FlushIfDirty()
     {
-        string? json = null;
-        lock (_sync)
+        lock (_ioSync)
         {
-            if (!_dirty) return;
-            PruneOldDaysLocked();
-            json = JsonSerializer.Serialize(_doc, SerializerOptions);
-            _dirty = false;
-        }
-
-        try
-        {
-            var dir = Path.GetDirectoryName(_filePath);
-            if (!string.IsNullOrEmpty(dir))
+            string? json;
+            lock (_sync)
             {
-                Directory.CreateDirectory(dir);
+                if (!_dirty) return;
+                if (_loadFailedIo && File.Exists(_filePath))
+                {
+                    // 启动加载曾因瞬时 I/O 失败，避免将空文档覆盖回磁盘上的既有历史文件。
+                    return;
+                }
+
+                PruneOldDaysLocked();
+                json = JsonSerializer.Serialize(_doc, SerializerOptions);
+                _dirty = false;
             }
-            var tmp = _filePath + ".tmp";
-            File.WriteAllText(tmp, json);
-            File.Move(tmp, _filePath, overwrite: true);
-        }
-        catch
-        {
-            // 磁盘临时只读或被占用时跳过本次刷盘。
+
+            string? tmp = null;
+            try
+            {
+                var dir = Path.GetDirectoryName(_filePath);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
+                tmp = $"{_filePath}.{Guid.NewGuid():N}.tmp";
+                using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                using (var writer = new StreamWriter(fs, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)))
+                {
+                    writer.Write(json);
+                    writer.Flush();
+                    fs.Flush(flushToDisk: true);
+                }
+
+                File.Move(tmp, _filePath, overwrite: true);
+                tmp = null;
+            }
+            catch
+            {
+                lock (_sync)
+                {
+                    _dirty = true;
+                }
+            }
+            finally
+            {
+                if (tmp is not null)
+                {
+                    try
+                    {
+                        if (File.Exists(tmp)) File.Delete(tmp);
+                    }
+                    catch
+                    {
+                        // 忽略临时文件清理异常。
+                    }
+                }
+            }
         }
     }
 
     private void MutateNow(Action<DailyUsageRecord, HourlyUsageBucket, LessonUsageRecord> mutator)
     {
         var now = DateTime.Now;
-        var dateIso = now.ToString("yyyy-MM-dd");
+        var dateIso = now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         var lessonCtx = SafeResolveLessonContext();
 
         lock (_sync)
@@ -586,7 +640,7 @@ public sealed class ClassroomUsageStatisticsService : IDisposable
 
     private void PruneOldDaysLocked()
     {
-        var cutoffIso = DateOnly.FromDateTime(DateTime.Now).AddDays(-RetentionDays).ToString("yyyy-MM-dd");
+        var cutoffIso = DateOnly.FromDateTime(DateTime.Now).AddDays(-RetentionDays).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         _doc.Days.RemoveAll(d => string.CompareOrdinal(d.DateIso, cutoffIso) < 0);
     }
 
@@ -605,10 +659,56 @@ public sealed class ClassroomUsageStatisticsService : IDisposable
             {
                 _doc = loaded;
             }
+            else
+            {
+                LastCorruptBackupPath = TryBackupCorruptFile(_filePath);
+                _doc = new UsageStatisticsDocument();
+            }
+        }
+        catch (JsonException)
+        {
+            LastCorruptBackupPath = TryBackupCorruptFile(_filePath);
+            _doc = new UsageStatisticsDocument();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _loadFailedIo = true;
+            _doc = new UsageStatisticsDocument();
         }
         catch
         {
+            LastCorruptBackupPath = TryBackupCorruptFile(_filePath);
             _doc = new UsageStatisticsDocument();
+        }
+    }
+
+    private static bool TryParseIsoDate(string? dateIso, out DateOnly result)
+    {
+        if (DateOnly.TryParseExact(dateIso, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out result))
+        {
+            return true;
+        }
+
+        return DateOnly.TryParse(dateIso, CultureInfo.InvariantCulture, DateTimeStyles.None, out result);
+    }
+
+    private static string? TryBackupCorruptFile(string filePath)
+    {
+        try
+        {
+            if (!File.Exists(filePath))
+            {
+                return null;
+            }
+
+            var stamp = DateTime.UtcNow.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
+            var backupPath = $"{filePath}.corrupt-{stamp}.bak";
+            File.Copy(filePath, backupPath, overwrite: true);
+            return backupPath;
+        }
+        catch
+        {
+            return null;
         }
     }
 

@@ -28,13 +28,32 @@ public static class UInkV11Codec
             Directory.CreateDirectory(dir);
         }
 
-        var tempPath = $"{filePath}.tmp";
-        using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+        var tempPath = $"{filePath}.{Guid.NewGuid():N}.tmp";
+        try
         {
-            SaveDocument(fs, pages);
-        }
+            using (var fs = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                SaveDocument(fs, pages);
+                fs.Flush(flushToDisk: true);
+            }
 
-        File.Move(tempPath, filePath, overwrite: true);
+            File.Move(tempPath, filePath, overwrite: true);
+            tempPath = null;
+        }
+        finally
+        {
+            if (tempPath is not null)
+            {
+                try
+                {
+                    if (File.Exists(tempPath)) File.Delete(tempPath);
+                }
+                catch
+                {
+                    // 忽略临时文件清理异常。
+                }
+            }
+        }
     }
 
     public static void SaveDocument(Stream stream, IReadOnlyList<InkCanvasPage> pages)
@@ -54,8 +73,7 @@ public static class UInkV11Codec
         for (var i = 0; i < pages.Count; i++)
         {
             var page = pages[i];
-            page.PageIndex = (uint)i;
-            WriteCanvasBlock(w, page, (uint)pages.Count);
+            WriteCanvasBlock(w, page, (uint)i, (uint)pages.Count);
 
             uint contentId = 0;
             uint undoId = 0;
@@ -63,20 +81,18 @@ public static class UInkV11Codec
             foreach (var stroke in page.Strokes)
             {
                 if (stroke.Points.Count == 0) continue;
-                stroke.UndoId = undoId;
                 WriteInkBlock(w, stroke, contentId++, undoId++);
             }
 
             foreach (var shape in page.Shapes)
             {
-                shape.UndoId = undoId;
                 WriteShapeBlock(w, shape, contentId++, undoId++);
             }
         }
     }
 
     /// <summary>
-    /// 增量追加单条笔划至现有恢复文件（耗时小于 1ms，保障异常断电或热更新零丢失）。
+    /// 增量追加单条笔划至现有恢复文件并刷盘。
     /// </summary>
     public static void AppendStroke(string filePath, InkStroke stroke, uint contentId, uint undoId)
     {
@@ -88,10 +104,11 @@ public static class UInkV11Codec
         using var fs = new FileStream(filePath, FileMode.Append, FileAccess.Write, FileShare.Read);
         var w = new CompactMessagePackWriter(fs);
         WriteInkBlock(w, stroke, contentId, undoId);
+        fs.Flush(flushToDisk: true);
     }
 
     /// <summary>
-    /// 增量追加清屏块（独立占用撤回编号）。
+    /// 增量追加清屏块（独立占用撤回编号）并刷盘。
     /// </summary>
     public static void AppendClear(string filePath, uint contentId, uint undoId)
     {
@@ -109,10 +126,11 @@ public static class UInkV11Codec
         w.WriteUInt32(contentId);
         w.WriteString("undoId");
         w.WriteUInt32(undoId);
+        fs.Flush(flushToDisk: true);
     }
 
     /// <summary>
-    /// 读取标准 UInk v11 文件并还原为可编辑页面列表。
+    /// 读取标准 UInk v11 文件并还原为可编辑页面列表；若尾部存在断电截断块，则保留已完整解码的前序内容。
     /// </summary>
     public static List<InkCanvasPage> LoadDocument(string filePath)
     {
@@ -120,13 +138,39 @@ public static class UInkV11Codec
         var reader = new CompactMessagePackReader(bytes);
         var pages = new List<InkCanvasPage>();
         InkCanvasPage? current = null;
+        var decodedAnyBlock = false;
 
         while (!reader.IsEnd)
         {
-            var obj = reader.ReadObject();
+            object? obj;
+            try
+            {
+                obj = reader.ReadObject();
+            }
+            catch (Exception ex) when (ex is EndOfStreamException or InvalidDataException)
+            {
+                if (decodedAnyBlock)
+                {
+                    break;
+                }
+
+                throw;
+            }
+
             if (obj is List<object?> headerArr && headerArr.Count >= 2)
             {
-                continue;
+                var headerType = headerArr[0] switch
+                {
+                    long l => (int)l,
+                    ulong ul => (int)ul,
+                    int iv => iv,
+                    _ => -1
+                };
+                if (headerType == BlockTypeHeader)
+                {
+                    decodedAnyBlock = true;
+                    continue;
+                }
             }
 
             if (obj is not Dictionary<string, object?> map)
@@ -139,11 +183,12 @@ public static class UInkV11Codec
             {
                 case BlockTypeCanvas:
                 {
+                    decodedAnyBlock = true;
                     var guid = ToStr(map, "pageGuid");
                     current = new InkCanvasPage
                     {
                         PageGuid = string.IsNullOrWhiteSpace(guid) ? Guid.NewGuid().ToString("D") : guid,
-                        PageIndex = (uint)ToInt(map, "pageIndex", pages.Count),
+                        PageIndex = (uint)Math.Max(0, ToInt(map, "pageIndex", pages.Count)),
                         SlideId = map.ContainsKey("slideId") ? ToInt(map, "slideId", 0) : null
                     };
                     if (map.TryGetValue("viewport", out var vpObj) && vpObj is Dictionary<string, object?> vp)
@@ -158,6 +203,7 @@ public static class UInkV11Codec
 
                 case BlockTypeInk:
                 {
+                    decodedAnyBlock = true;
                     current ??= CreateFallbackPage(pages);
                     var stroke = DecodeInkBlock(map);
                     if (stroke is not null && stroke.Points.Count > 0)
@@ -169,6 +215,7 @@ public static class UInkV11Codec
 
                 case BlockTypeShape:
                 {
+                    decodedAnyBlock = true;
                     current ??= CreateFallbackPage(pages);
                     var shape = DecodeShapeBlock(map);
                     if (shape is not null)
@@ -180,6 +227,7 @@ public static class UInkV11Codec
 
                 case BlockTypeClear:
                 {
+                    decodedAnyBlock = true;
                     current?.Strokes.Clear();
                     current?.Shapes.Clear();
                     break;
@@ -202,7 +250,7 @@ public static class UInkV11Codec
         return p;
     }
 
-    private static void WriteCanvasBlock(CompactMessagePackWriter w, InkCanvasPage page, uint pageCount)
+    private static void WriteCanvasBlock(CompactMessagePackWriter w, InkCanvasPage page, uint pageIndex, uint pageCount)
     {
         var fieldCount = 7 + (page.SlideId.HasValue ? 1 : 0);
         w.WriteMapHeader(fieldCount);
@@ -211,7 +259,7 @@ public static class UInkV11Codec
         w.WriteString("pageGuid");
         w.WriteString(page.PageGuid);
         w.WriteString("pageIndex");
-        w.WriteUInt32(page.PageIndex);
+        w.WriteUInt32(pageIndex);
         w.WriteString("pageNumber");
         w.WriteUInt32(pageCount);
         w.WriteString("layerIndex");

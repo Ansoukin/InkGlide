@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 using Avalonia;
 using Avalonia.Controls;
@@ -117,7 +118,23 @@ public sealed partial class App : Application
             {
                 try
                 {
-                    reportText = File.ReadAllText(reportPath);
+                    const int maxReportBytes = 512 * 1024;
+                    using var fs = new FileStream(reportPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    var toRead = (int)Math.Min(fs.Length, maxReportBytes);
+                    var buffer = new byte[toRead];
+                    var offset = 0;
+                    while (offset < toRead)
+                    {
+                        var read = fs.Read(buffer, offset, toRead - offset);
+                        if (read <= 0) break;
+                        offset += read;
+                    }
+                    var decoded = Encoding.UTF8.GetString(buffer, 0, offset);
+                    if (fs.Length > maxReportBytes)
+                    {
+                        decoded += Environment.NewLine + "...（诊断报告超出 512 KB，已截断尾部内容）";
+                    }
+                    reportText = InkGlideDiagnosticsService.SanitizeText(decoded);
                 }
                 catch
                 {
@@ -1043,7 +1060,7 @@ public sealed partial class App : Application
             if (endAction == PptEndInkAction.AutoSaveUInk && hasInk)
             {
                 SaveDesktopAnnotationUInk();
-                canvas.Session.ClearCurrentPage(keepImages: false);
+                canvas.Session.ClearAllPages(keepImages: false);
                 canvas.RequestImmediateRepaint();
             }
             else if (endAction == PptEndInkAction.PromptUser && hasInk)
@@ -1056,13 +1073,13 @@ public sealed partial class App : Application
                     primaryAction: () =>
                     {
                         SaveDesktopAnnotationUInk();
-                        canvas.Session.ClearCurrentPage(keepImages: false);
+                        canvas.Session.ClearAllPages(keepImages: false);
                         canvas.RequestImmediateRepaint();
                     },
                     secondaryActionText: "直接清空",
                     secondaryAction: () =>
                     {
-                        canvas.Session.ClearCurrentPage(keepImages: false);
+                        canvas.Session.ClearAllPages(keepImages: false);
                         canvas.RequestImmediateRepaint();
                     },
                     sticky: true,
@@ -1070,7 +1087,7 @@ public sealed partial class App : Application
             }
             else if (endAction == PptEndInkAction.ClearSilently)
             {
-                canvas.Session.ClearCurrentPage(keepImages: false);
+                canvas.Session.ClearAllPages(keepImages: false);
                 canvas.RequestImmediateRepaint();
             }
 
@@ -1185,17 +1202,38 @@ public sealed partial class App : Application
 
     private void RestoreSessionFromFile(string recoveryFile)
     {
-        if (!File.Exists(recoveryFile)) return;
+        if (string.IsNullOrWhiteSpace(recoveryFile) || !File.Exists(recoveryFile)) return;
+        var isManagedRecoveryFile = IsInsideRecoveryDirectory(recoveryFile);
         try
         {
             var canvas = EnsureAnnotationWindow();
             canvas.Session.LoadFromUInk(recoveryFile);
-            TryDeleteFileQuietly(recoveryFile);
+            canvas.RequestImmediateRepaint();
+            if (isManagedRecoveryFile)
+            {
+                TryDeleteFileQuietly(recoveryFile);
+            }
             _ = Notifications.NotifyAsync("板书已恢复", "已无损还原上次意外中断的课堂板书", InkGlideNotificationSeverity.Success);
+        }
+        catch (Exception ex)
+        {
+            _appLogger?.LogWarning(ex, "恢复板书文件失败，已保留原文件避免数据丢失。");
+            _ = Notifications.NotifyAsync("板书恢复失败", "文件可能损坏或正被占用，原文件已保留。", InkGlideNotificationSeverity.Warning);
+        }
+    }
+
+    private bool IsInsideRecoveryDirectory(string filePath)
+    {
+        try
+        {
+            var recoveryRoot = Path.GetFullPath(Paths.RecoveryDirectory)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            var fullTarget = Path.GetFullPath(filePath);
+            return fullTarget.StartsWith(recoveryRoot, StringComparison.OrdinalIgnoreCase);
         }
         catch
         {
-            TryDeleteFileQuietly(recoveryFile);
+            return false;
         }
     }
 
@@ -1660,7 +1698,7 @@ public sealed partial class App : Application
             case InkGlideCapabilitiesCatalog.CapFRandomPick:
             case InkGlideCapabilitiesCatalog.CapFRandomPickAlias:
             {
-                var count = TryReadIntArg(request.ArgsJson, "count", 1);
+                var count = Math.Clamp(TryReadIntArg(request.ArgsJson, "count", 1), 1, 50);
                 var outcome = await FRandomCoordinator.ExecuteStudentDrawAsync(
                     FRandomDrawMode.QuickDraw,
                     count,
@@ -1680,7 +1718,7 @@ public sealed partial class App : Application
 
             case InkGlideCapabilitiesCatalog.CapFRandomLottery:
             {
-                var count = TryReadIntArg(request.ArgsJson, "count", 1);
+                var count = Math.Clamp(TryReadIntArg(request.ArgsJson, "count", 1), 1, 50);
                 var outcome = await FRandomCoordinator.ExecuteLotteryDrawAsync(count, cancellationToken: cancellationToken)
                     .ConfigureAwait(false);
                 if (outcome.Succeeded && outcome.Entry is not null)
@@ -1693,9 +1731,16 @@ public sealed partial class App : Application
 
             case InkGlideCapabilitiesCatalog.CapFRandomSwitchProfile:
             {
-                var rosterId = TryReadStringArg(request.ArgsJson, "rosterId");
+                var rosterId = TryReadStringArg(request.ArgsJson, "rosterId")?.Trim();
                 if (!string.IsNullOrWhiteSpace(rosterId))
                 {
+                    var exists = FRandomStore.Rosters.Any(r =>
+                        string.Equals(r.RosterId, rosterId, StringComparison.OrdinalIgnoreCase));
+                    if (!exists)
+                    {
+                        return new SuiteActionInvokeResponse(false, Error: $"未找到指定名册：{rosterId}");
+                    }
+
                     SettingsService.Current.FRandomDefaultRosterId = rosterId;
                     await SettingsService.SaveAsync(SettingsService.Current, ["frandom.defaultRosterId"], cancellationToken)
                         .ConfigureAwait(false);
@@ -1716,14 +1761,18 @@ public sealed partial class App : Application
                     if (_annotationWindow?.Session.Pages.Any(p => p.HasAnyContent) == true)
                     {
                         SaveDesktopAnnotationUInk();
-                        ClearDesktopAnnotation();
+                        _annotationWindow.Session.ClearAllPages(SettingsService.Current.ClearKeepsInsertedImages);
+                        _annotationWindow.RequestImmediateRepaint();
+                        UsageStats.RecordScreenCleared();
+                        MarkClassroomInteraction();
                     }
                     if (_whiteboardWindow?.Session.Pages.Any(p => p.HasAnyContent) == true)
                     {
                         var dir = SettingsService.Current.BoardsRootDir;
                         if (string.IsNullOrWhiteSpace(dir)) dir = Paths.DefaultBoardsDirectory;
+                        Directory.CreateDirectory(dir);
                         _whiteboardWindow.Session.SaveToUInk(Path.Combine(dir, $"Whiteboard_{DateTime.Now:yyyyMMdd_HHmmss}.uink"));
-                        _whiteboardWindow.Session.ClearCurrentPage(SettingsService.Current.ClearKeepsInsertedImages);
+                        _whiteboardWindow.Session.ClearAllPages(SettingsService.Current.ClearKeepsInsertedImages);
                     }
                 });
                 return new SuiteActionInvokeResponse(true);
@@ -1732,52 +1781,53 @@ public sealed partial class App : Application
                 Dispatcher.UIThread.Post(ToggleVideoBooth);
                 return new SuiteActionInvokeResponse(true);
 
-            default:
+            case InkGlideCapabilitiesCatalog.CapToolbarSetFolded:
                 Dispatcher.UIThread.Post(() =>
                 {
-                    switch (request.ActionId)
+                    EnsureToolbarWindow();
+                    _toolbarWindow?.SetFolded(!request.IsRevert);
+                });
+                return new SuiteActionInvokeResponse(true);
+
+            case InkGlideCapabilitiesCatalog.CapPalmCalibrate:
+                Dispatcher.UIThread.Post(() => ShowSettingsWindow("ink"));
+                return new SuiteActionInvokeResponse(true);
+
+            case InkGlideCapabilitiesCatalog.CapToolbarSetMode:
+                Dispatcher.UIThread.Post(() =>
+                {
+                    var targetMode = TryReadStringArg(request.ArgsJson, "mode");
+                    if (string.Equals(targetMode, "Whiteboard", StringComparison.OrdinalIgnoreCase))
                     {
-                        case InkGlideCapabilitiesCatalog.CapToolbarSetFolded:
-                            EnsureToolbarWindow();
-                            _toolbarWindow?.SetFolded(!request.IsRevert);
-                            break;
-
-                        case InkGlideCapabilitiesCatalog.CapPalmCalibrate:
-                            ShowSettingsWindow("ink");
-                            break;
-
-                        case InkGlideCapabilitiesCatalog.CapToolbarSetMode:
-                            var targetMode = TryReadStringArg(request.ArgsJson, "mode");
-                            if (string.Equals(targetMode, "Whiteboard", StringComparison.OrdinalIgnoreCase))
-                            {
-                                OpenWhiteboard();
-                            }
-                            else if (string.Equals(targetMode, "Booth", StringComparison.OrdinalIgnoreCase))
-                            {
-                                OpenVideoBooth();
-                            }
-                            else if (string.Equals(targetMode, "Pen", StringComparison.OrdinalIgnoreCase))
-                            {
-                                SwitchDesktopTool(CanvasWorkTool.Pen);
-                            }
-                            else if (string.Equals(targetMode, "RadialBall", StringComparison.OrdinalIgnoreCase))
-                            {
-                                SettingsService.Current.ToolbarMode = ToolbarMode.RadialBall;
-                                _ = SettingsService.SaveAsync(SettingsService.Current, ["appearance.toolbarMode"]);
-                            }
-                            else if (string.Equals(targetMode, "ClassicBar", StringComparison.OrdinalIgnoreCase))
-                            {
-                                SettingsService.Current.ToolbarMode = ToolbarMode.ClassicBar;
-                                _ = SettingsService.SaveAsync(SettingsService.Current, ["appearance.toolbarMode"]);
-                            }
-                            else
-                            {
-                                EnsureToolbarWindow(startFolded: false);
-                            }
-                            break;
+                        OpenWhiteboard();
+                    }
+                    else if (string.Equals(targetMode, "Booth", StringComparison.OrdinalIgnoreCase))
+                    {
+                        OpenVideoBooth();
+                    }
+                    else if (string.Equals(targetMode, "Pen", StringComparison.OrdinalIgnoreCase))
+                    {
+                        SwitchDesktopTool(CanvasWorkTool.Pen);
+                    }
+                    else if (string.Equals(targetMode, "RadialBall", StringComparison.OrdinalIgnoreCase))
+                    {
+                        SettingsService.Current.ToolbarMode = ToolbarMode.RadialBall;
+                        _ = SettingsService.SaveAsync(SettingsService.Current, ["appearance.toolbarMode"]);
+                    }
+                    else if (string.Equals(targetMode, "ClassicBar", StringComparison.OrdinalIgnoreCase))
+                    {
+                        SettingsService.Current.ToolbarMode = ToolbarMode.ClassicBar;
+                        _ = SettingsService.SaveAsync(SettingsService.Current, ["appearance.toolbarMode"]);
+                    }
+                    else
+                    {
+                        EnsureToolbarWindow(startFolded: false);
                     }
                 });
                 return new SuiteActionInvokeResponse(true);
+
+            default:
+                return new SuiteActionInvokeResponse(false, Error: $"未受支持的宿主动作：{request.ActionId}");
         }
     }
 
@@ -1834,13 +1884,51 @@ public sealed partial class App : Application
 
     public void RestartApplication()
     {
+        // 先释放单实例互斥锁与命名管道，避免新进程检测到旧实例存活而转发参数后自行退出。
+        UsageStats?.FlushIfDirty();
+        Program.ReleaseSingleInstanceForRestart();
+
         try
         {
-            Process.Start(new ProcessStartInfo
+            var args = new List<string>();
+            if (Program.InitialLaunchOptions.Portable)
+            {
+                args.Add("--portable");
+            }
+            if (!string.IsNullOrWhiteSpace(Program.InitialLaunchOptions.DataDirectoryOverride))
+            {
+                args.Add("--data-dir");
+                args.Add(Program.InitialLaunchOptions.DataDirectoryOverride);
+            }
+
+            var psi = new ProcessStartInfo
             {
                 FileName = Paths.ExecutablePath,
-                UseShellExecute = true
-            });
+                WorkingDirectory = Paths.AppBaseDirectory,
+                UseShellExecute = false
+            };
+            foreach (var arg in args)
+            {
+                psi.ArgumentList.Add(arg);
+            }
+
+            try
+            {
+                Process.Start(psi);
+            }
+            catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 740)
+            {
+                // 启用 UIAccess 或提权清单时 CreateProcess 会返回 740，回退 ShellExecute。
+                var fallbackArgs = string.Join(" ", args.Select(a =>
+                    a.Contains(' ') || a.Contains('"') ? $"\"{a.Replace("\"", "\\\"", StringComparison.Ordinal)}\"" : a));
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = Paths.ExecutablePath,
+                    Arguments = fallbackArgs,
+                    WorkingDirectory = Paths.AppBaseDirectory,
+                    UseShellExecute = true
+                });
+            }
         }
         catch
         {
@@ -2037,7 +2125,8 @@ public sealed partial class App : Application
             TryDeleteFileQuietly(Path.Combine(Paths.RecoveryDirectory, "whiteboard-recovery.uink"));
         }
 
-        Notifications.Dispose();
+        Notifications?.Dispose();
+        TimerService?.Dispose();
         _usageSamplingTimer?.Dispose();
         _usageSamplingTimer = null;
         UsageStats?.Dispose();

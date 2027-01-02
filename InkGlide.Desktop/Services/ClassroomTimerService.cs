@@ -143,7 +143,7 @@ public sealed class ClassroomTimerService : IDisposable
     {
         if (_mode == mode) return;
 
-        UpdateLiveClocks();
+        var justFinished = UpdateLiveClocks();
         _isRunning = false;
         _isFinished = false;
         _mode = mode;
@@ -156,6 +156,10 @@ public sealed class ClassroomTimerService : IDisposable
         DebugConsoleService.WriteLog(LogLevel.Information, "Timer", $"切换课堂计时器模式：{ModeDisplayName}");
         UpdateTickSchedule();
         NotifyStateChanged();
+        if (justFinished)
+        {
+            EmitCountdownFinished();
+        }
     }
 
     public void SetCountdownDuration(TimeSpan duration, bool rememberPreset = true)
@@ -188,7 +192,7 @@ public sealed class ClassroomTimerService : IDisposable
             _mode = ClassroomTimerMode.Countdown;
         }
 
-        UpdateLiveClocks();
+        var justFinishedBeforeAdjust = UpdateLiveClocks();
         var next = _countdownRemaining + TimeSpan.FromSeconds(deltaSeconds);
         if (next < TimeSpan.Zero) next = TimeSpan.Zero;
         if (next > new TimeSpan(23, 59, 59)) next = new TimeSpan(23, 59, 59);
@@ -201,12 +205,24 @@ public sealed class ClassroomTimerService : IDisposable
 
         if (_isRunning)
         {
-            _countdownDeadlineMs = _monoClock.ElapsedMilliseconds + (long)_countdownRemaining.TotalMilliseconds;
+            if (_countdownRemaining <= TimeSpan.Zero)
+            {
+                // 手动调减至零时直接停止计时，避免下一帧误触发到时提醒。
+                _isRunning = false;
+            }
+            else
+            {
+                _countdownDeadlineMs = _monoClock.ElapsedMilliseconds + (long)_countdownRemaining.TotalMilliseconds;
+            }
         }
 
         _isFinished = false;
         UpdateTickSchedule();
         NotifyStateChanged();
+        if (justFinishedBeforeAdjust && next <= TimeSpan.Zero)
+        {
+            EmitCountdownFinished();
+        }
     }
 
     public void StartExternalCountdown(int seconds, bool autoStart = true)
@@ -254,11 +270,15 @@ public sealed class ClassroomTimerService : IDisposable
     public void Pause()
     {
         if (!_isRunning) return;
-        UpdateLiveClocks();
+        var justFinished = UpdateLiveClocks();
         _isRunning = false;
         DebugConsoleService.WriteLog(LogLevel.Information, "Timer", $"暂停计时：{ModeDisplayName}（{DisplayTimeText}）");
         UpdateTickSchedule();
         NotifyStateChanged();
+        if (justFinished)
+        {
+            EmitCountdownFinished();
+        }
     }
 
     public void Reset()
@@ -313,11 +333,16 @@ public sealed class ClassroomTimerService : IDisposable
 
         if (justFinished)
         {
-            DebugConsoleService.WriteLog(LogLevel.Information, "Timer", "课堂倒计时结束，触发提醒。");
-            CountdownFinished?.Invoke();
-            _ = App.CurrentApp.FRandomCoordinator.NotifyTimerFinishedAsync("课堂倒计时");
+            EmitCountdownFinished();
             UpdateTickSchedule();
         }
+    }
+
+    private void EmitCountdownFinished()
+    {
+        DebugConsoleService.WriteLog(LogLevel.Information, "Timer", "课堂倒计时结束，触发提醒。");
+        CountdownFinished?.Invoke();
+        _ = App.CurrentApp.FRandomCoordinator.NotifyTimerFinishedAsync("课堂倒计时");
     }
 
     private bool UpdateLiveClocks()
@@ -398,6 +423,17 @@ public sealed class ClassroomTimerService : IDisposable
         if (_recentPresets.Count > 6)
         {
             _recentPresets.RemoveRange(6, _recentPresets.Count - 6);
+        }
+
+        try
+        {
+            var settings = App.CurrentApp.SettingsService.Current;
+            settings.FRandomTimerQuickPresetsSec = _recentPresets.Select(p => p.Seconds).ToList();
+            _ = App.CurrentApp.SettingsService.SaveAsync(settings, ["frandom.timer.quickPresetsSec"]);
+        }
+        catch
+        {
+            // 忽略预设持久化异常，避免中断计时交互。
         }
     }
 

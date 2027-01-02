@@ -59,26 +59,31 @@ public sealed class BoothDocumentProcessor : IDisposable
         IReadOnlyList<(float X, float Y)>? normalizedCorners = null)
     {
         var oriented = ApplyOrientation(source, rotationDegrees, mirrorHorizontal, mirrorVertical);
-        var warped = normalizedCorners is { Count: 4 } && !IsDefaultFullQuad(normalizedCorners)
-            ? ApplyPerspectiveWarp(oriented, normalizedCorners)
-            : oriented;
+        SKBitmap? warped = null;
+        SKBitmap? returned = null;
 
         try
         {
+            warped = normalizedCorners is { Count: 4 } && !IsDefaultFullQuad(normalizedCorners)
+                ? ApplyPerspectiveWarp(oriented, normalizedCorners)
+                : oriented;
+
             if (filter == BoothScanFilter.Original)
             {
-                return warped == oriented ? oriented : CopyBitmap(warped);
+                returned = warped;
+                return returned;
             }
 
-            return ApplyScanFilter(warped, filter);
+            returned = ApplyScanFilter(warped, filter);
+            return returned;
         }
         finally
         {
-            if (!ReferenceEquals(warped, oriented))
+            if (warped is not null && !ReferenceEquals(warped, oriented) && !ReferenceEquals(warped, returned))
             {
                 warped.Dispose();
             }
-            if (!ReferenceEquals(oriented, source) && filter != BoothScanFilter.Original)
+            if (!ReferenceEquals(oriented, source) && !ReferenceEquals(oriented, returned))
             {
                 oriented.Dispose();
             }

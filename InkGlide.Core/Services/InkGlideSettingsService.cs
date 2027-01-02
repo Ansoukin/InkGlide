@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using ClassIsland.Suite.Protocol.Models;
@@ -15,6 +16,34 @@ public sealed class InkGlideSettingsService
 {
     public const string DefaultRosterSettingKey = "frandom.defaultRosterNames";
 
+    /// <summary>
+    /// 允许宿主通过 Fabric Bus 读写的高频设置键白名单。
+    /// 排除安全、联动开关、账号、路径、公证地址、编排规则及默认名册明文。
+    /// </summary>
+    public static IReadOnlySet<string> HostControllableSettingKeys { get; } =
+        new HashSet<string>(StringComparer.Ordinal)
+        {
+            "general.autoStartMode",
+            "general.silentBackgroundUpdate",
+            "appearance.toolbarMode",
+            "appearance.toolbarScale",
+            "appearance.foldStyle",
+            "appearance.exitButtonLayout",
+            "ink.touchReconnectEnabled",
+            "ink.palmEraserEnabled",
+            "ink.shapeSnapMode",
+            "ppt.enabled",
+            "ppt.autoEnterPenOnExpand",
+            "frandom.linkage.followHostSubject",
+            "frandom.randomAlgorithm",
+            "frandom.linkage.drawPolicyInBreak",
+            "frandom.result.pushToHostIsland",
+            "frandom.voice.enabled",
+            "frandom.voice.preferHostSpeech",
+            "window.zOrderPolicy",
+            "performance.canvasFps"
+        };
+
     private static readonly IReadOnlyDictionary<string, string> StorageTargets =
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
@@ -26,10 +55,14 @@ public sealed class InkGlideSettingsService
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     private InkGlideSettings _current = new();
+    private Dictionary<string, string> _lastPersistedRawValues = new(StringComparer.Ordinal);
+    private bool _hasBaselineSnapshot;
     private long _revision;
 
     public InkGlideSettings Current => _current;
     public long Revision => _revision;
+    public IReadOnlyList<string> LastCorruptedKeys { get; private set; } = [];
+    public string? LastCorruptBackupPath { get; private set; }
 
     public event Action<InkGlideSettings, IReadOnlyCollection<string>>? SettingsChanged;
 
@@ -41,7 +74,7 @@ public sealed class InkGlideSettingsService
     }
 
     /// <summary>
-    /// 从磁盘加载最新配置快照，首次运行自动补齐规范默认值。
+    /// 从磁盘加载最新配置快照，首次运行自动补齐规范默认值；遇到坏键时逐键容错并保留损坏备份。
     /// </summary>
     public async Task<InkGlideSettings> LoadAsync(CancellationToken cancellationToken = default)
     {
@@ -49,10 +82,43 @@ public sealed class InkGlideSettingsService
         try
         {
             _paths.EnsureDirectories();
-            var snapshot = await _fileStore.ReadSnapshotAsync(StorageTargets, cancellationToken).ConfigureAwait(false);
+            SuiteConfigSnapshot snapshot;
+            try
+            {
+                snapshot = await _fileStore.ReadSnapshotAsync(StorageTargets, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidDataException)
+            {
+                LastCorruptBackupPath = TryBackupCorruptFile(_paths.SettingsFilePath);
+                LastCorruptedKeys = ["<settings.json>"];
+                _revision = 0;
+                _current = new InkGlideSettings();
+                _current.Normalize(_paths.DefaultBoardsDirectory);
+                _lastPersistedRawValues.Clear();
+                _hasBaselineSnapshot = false;
+                return _current;
+            }
+
             _revision = snapshot.Revision;
-            _current = MaterializeFromFlatValues(snapshot.Values);
+            var (materialized, corruptedKeys) = MaterializeFromFlatValues(snapshot.Values);
+            LastCorruptedKeys = corruptedKeys;
+            if (corruptedKeys.Count > 0)
+            {
+                LastCorruptBackupPath = TryBackupCorruptFile(_paths.SettingsFilePath);
+            }
+
+            _current = materialized;
             _current.Normalize(_paths.DefaultBoardsDirectory);
+            if (corruptedKeys.Count > 0)
+            {
+                _lastPersistedRawValues.Clear();
+                _hasBaselineSnapshot = false;
+            }
+            else
+            {
+                _lastPersistedRawValues = CaptureRawMap(FlattenToElements(_current));
+                _hasBaselineSnapshot = File.Exists(_paths.SettingsFilePath);
+            }
             return _current;
         }
         finally
@@ -62,7 +128,7 @@ public sealed class InkGlideSettingsService
     }
 
     /// <summary>
-    /// 将当前完整配置原子落盘并递增修订号。
+    /// 将当前配置变更原子落盘并递增修订号；已有基线时仅提交差异键，降低并发覆写面。
     /// </summary>
     public async Task<long> SaveAsync(
         InkGlideSettings? updated = null,
@@ -82,11 +148,20 @@ public sealed class InkGlideSettingsService
 
             _current.Normalize(_paths.DefaultBoardsDirectory);
             var flat = FlattenToElements(_current);
+            var patchToWrite = BuildPatchPayload(flat, changedKeys);
+            if (patchToWrite.Count == 0 && _hasBaselineSnapshot && File.Exists(_paths.SettingsFilePath))
+            {
+                return _revision;
+            }
+
+            var effectivePatch = patchToWrite.Count > 0 ? patchToWrite : flat;
             var response = await _fileStore.ApplyPatchAsync(
-                new SuiteConfigPatchRequest(BaseRevision: 0, Patch: flat),
+                new SuiteConfigPatchRequest(BaseRevision: 0, Patch: effectivePatch),
                 StorageTargets,
                 cancellationToken).ConfigureAwait(false);
             _revision = response.NewRevision;
+            _lastPersistedRawValues = CaptureRawMap(flat);
+            _hasBaselineSnapshot = true;
             snapshotModel = _current;
             keysToNotify = changedKeys ?? response.UpdatedKeys;
         }
@@ -100,19 +175,24 @@ public sealed class InkGlideSettingsService
     }
 
     /// <summary>
-    /// 供 Fabric Bus <c>config.getSnapshot</c> 反向 RPC 读取当前扁平配置与默认名册。
+    /// 供 Fabric Bus <c>config.getSnapshot</c> 读取白名单内的安全配置快照，剔除名册明文与敏感键。
     /// </summary>
     public async Task<SuiteConfigSnapshot> GetSuiteSnapshotAsync(CancellationToken cancellationToken = default)
     {
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var values = FlattenToElements(_current);
-            var rosterText = File.Exists(_paths.DefaultRosterFilePath)
-                ? await File.ReadAllTextAsync(_paths.DefaultRosterFilePath, cancellationToken).ConfigureAwait(false)
-                : string.Empty;
-            values[DefaultRosterSettingKey] = JsonSerializer.SerializeToElement(rosterText);
-            return new SuiteConfigSnapshot(_revision, values);
+            var allValues = FlattenToElements(_current);
+            var filtered = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+            foreach (var key in HostControllableSettingKeys)
+            {
+                if (allValues.TryGetValue(key, out var element))
+                {
+                    filtered[key] = element;
+                }
+            }
+
+            return new SuiteConfigSnapshot(_revision, filtered);
         }
         finally
         {
@@ -139,8 +219,25 @@ public sealed class InkGlideSettingsService
             _revision = response.NewRevision;
 
             var merged = await _fileStore.ReadSnapshotAsync(StorageTargets, cancellationToken).ConfigureAwait(false);
-            _current = MaterializeFromFlatValues(merged.Values);
+            var (materialized, corruptedKeys) = MaterializeFromFlatValues(merged.Values);
+            if (corruptedKeys.Count > 0)
+            {
+                LastCorruptedKeys = corruptedKeys;
+                LastCorruptBackupPath = TryBackupCorruptFile(_paths.SettingsFilePath);
+            }
+
+            _current = materialized;
             _current.Normalize(_paths.DefaultBoardsDirectory);
+            if (corruptedKeys.Count > 0)
+            {
+                _lastPersistedRawValues.Clear();
+                _hasBaselineSnapshot = false;
+            }
+            else
+            {
+                _lastPersistedRawValues = CaptureRawMap(FlattenToElements(_current));
+                _hasBaselineSnapshot = true;
+            }
             snapshotModel = _current;
         }
         finally
@@ -157,12 +254,20 @@ public sealed class InkGlideSettingsService
     /// </summary>
     public async Task<string> ReadDefaultRosterTextAsync(CancellationToken cancellationToken = default)
     {
-        if (!File.Exists(_paths.DefaultRosterFilePath))
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            return string.Empty;
-        }
+            if (!File.Exists(_paths.DefaultRosterFilePath))
+            {
+                return string.Empty;
+            }
 
-        return await File.ReadAllTextAsync(_paths.DefaultRosterFilePath, cancellationToken).ConfigureAwait(false);
+            return await File.ReadAllTextAsync(_paths.DefaultRosterFilePath, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     /// <summary>
@@ -178,11 +283,47 @@ public sealed class InkGlideSettingsService
             .ConfigureAwait(false);
     }
 
-    private static InkGlideSettings MaterializeFromFlatValues(IReadOnlyDictionary<string, JsonElement> values)
+    private Dictionary<string, JsonElement> BuildPatchPayload(
+        Dictionary<string, JsonElement> currentFlat,
+        IReadOnlyCollection<string>? explicitChangedKeys)
     {
+        if (!_hasBaselineSnapshot || !File.Exists(_paths.SettingsFilePath))
+        {
+            return currentFlat;
+        }
+
+        var diff = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (var (key, element) in currentFlat)
+        {
+            var raw = element.GetRawText();
+            if (!_lastPersistedRawValues.TryGetValue(key, out var prevRaw) ||
+                !string.Equals(prevRaw, raw, StringComparison.Ordinal))
+            {
+                diff[key] = element;
+            }
+        }
+
+        if (explicitChangedKeys is not null)
+        {
+            foreach (var key in explicitChangedKeys)
+            {
+                if (currentFlat.TryGetValue(key, out var element))
+                {
+                    diff[key] = element;
+                }
+            }
+        }
+
+        return diff;
+    }
+
+    private static (InkGlideSettings Model, List<string> CorruptedKeys) MaterializeFromFlatValues(
+        IReadOnlyDictionary<string, JsonElement> values)
+    {
+        var corrupted = new List<string>();
         if (values.Count == 0)
         {
-            return new InkGlideSettings();
+            return (new InkGlideSettings(), corrupted);
         }
 
         var obj = new JsonObject();
@@ -193,19 +334,98 @@ public sealed class InkGlideSettingsService
                 continue;
             }
 
-            obj[key] = JsonNode.Parse(element.GetRawText());
+            try
+            {
+                obj[key] = JsonNode.Parse(element.GetRawText());
+            }
+            catch (JsonException)
+            {
+                corrupted.Add(key);
+            }
         }
 
         try
         {
-            return JsonSerializer.Deserialize<InkGlideSettings>(
-                       obj.ToJsonString(),
-                       InkGlideSettings.SerializerOptions)
-                   ?? new InkGlideSettings();
+            var model = JsonSerializer.Deserialize<InkGlideSettings>(
+                            obj.ToJsonString(),
+                            InkGlideSettings.SerializerOptions)
+                        ?? new InkGlideSettings();
+            return (model, corrupted);
         }
         catch (JsonException)
         {
-            return new InkGlideSettings();
+            // 整体反序列化失败时逐键校验，仅剔除损坏键，保留其余有效用户配置。
+            var validObj = new JsonObject();
+            foreach (var (key, element) in values)
+            {
+                if (string.Equals(key, DefaultRosterSettingKey, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var probe = new JsonObject
+                    {
+                        [key] = JsonNode.Parse(element.GetRawText())
+                    };
+                    _ = JsonSerializer.Deserialize<InkGlideSettings>(
+                        probe.ToJsonString(),
+                        InkGlideSettings.SerializerOptions);
+                    validObj[key] = JsonNode.Parse(element.GetRawText());
+                }
+                catch (JsonException)
+                {
+                    if (!corrupted.Contains(key, StringComparer.Ordinal))
+                    {
+                        corrupted.Add(key);
+                    }
+                }
+            }
+
+            try
+            {
+                var recovered = JsonSerializer.Deserialize<InkGlideSettings>(
+                                    validObj.ToJsonString(),
+                                    InkGlideSettings.SerializerOptions)
+                                ?? new InkGlideSettings();
+                return (recovered, corrupted);
+            }
+            catch (JsonException)
+            {
+                return (new InkGlideSettings(), corrupted);
+            }
+        }
+    }
+
+    private static Dictionary<string, string> CaptureRawMap(Dictionary<string, JsonElement> flat)
+    {
+        var raw = new Dictionary<string, string>(flat.Count, StringComparer.Ordinal);
+        foreach (var (key, element) in flat)
+        {
+            raw[key] = element.GetRawText();
+        }
+
+        return raw;
+    }
+
+    private static string? TryBackupCorruptFile(string filePath)
+    {
+        try
+        {
+            if (!File.Exists(filePath))
+            {
+                return null;
+            }
+
+            var stamp = DateTime.UtcNow.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
+            var backupPath = $"{filePath}.corrupt-{stamp}.bak";
+            File.Copy(filePath, backupPath, overwrite: true);
+            return backupPath;
+        }
+        catch
+        {
+            return null;
         }
     }
 

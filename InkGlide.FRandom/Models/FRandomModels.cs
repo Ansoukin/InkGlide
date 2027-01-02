@@ -105,7 +105,9 @@ public sealed record VerifiableWitnessRecord(
     string? BeaconRandomnessHex,
     string? BeaconSignatureHex,
     string? ClientNonceHex,
-    DateTimeOffset CommittedAtUtc);
+    DateTimeOffset CommittedAtUtc,
+    string? PreDrawCommitmentSha256 = null,
+    DateTimeOffset? BeaconPublishAtUtc = null);
 
 /// <summary>
 /// 证明独立验算的分步核对条目。
